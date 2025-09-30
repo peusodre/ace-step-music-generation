@@ -1,0 +1,48 @@
+# Core ML/AI packages
+torch>=2.0.0
+torchaudio>=2.0.0
+torchvision>=0.15.0
+transformers==4.50.0
+diffusers>=0.33.0
+accelerate==1.6.0
+huggingface_hub>=0.23.0
+safetensors>=0.4.2
+sentencepiece>=0.1.99
+typing-extensions>=4.0.0
+numpy==1.24.3
+
+# Audio processing
+librosa==0.11.0
+soundfile==0.13.1
+
+# Data processing
+datasets==3.4.1
+matplotlib>=3.5.0
+
+# Web API
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+python-multipart>=0.0.6
+
+# Utilities
+tqdm
+loguru==0.7.3
+click
+
+# Language processing
+pypinyin==0.53.0
+py3langid==0.2.0
+hangul-romanize==0.1.0
+num2words==0.5.14
+cutlet
+fugashi[unidic-lite]
+
+# Training utilities (optional)
+pytorch_lightning==2.5.1
+peft
+tensorboard
+tensorboardX
+
+# Additional dependencies for EC2
+psutil>=5.9.0
+python-dotenv>=1.0.0

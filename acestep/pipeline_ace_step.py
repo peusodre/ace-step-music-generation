@@ -1,0 +1,1132 @@
+"""
+ACE-Step pipeline (focused: extend + repaint only)
+
+- 'repaint'   : inpaint/retake a time window inside an existing clip
+- 'extend'    : right-only extension to a target total duration, with seam-aware repaint
+
+Dependencies (same as original project):
+- acestep.models.ace_step_transformer.ACEStepTransformer2DModel
+- acestep.music_dcae.music_dcae_pipeline.MusicDCAE
+- acestep.schedulers.* (FlowMatchEuler/Heun/PingPong)
+- transformers (UMT5EncoderModel, AutoTokenizer)
+- torchaudio, torch
+- .cpu_offload (decorator; optional but kept)
+
+Apache 2.0
+"""
+
+import os
+import re
+import math
+import time
+import json
+from dataclasses import dataclass
+from typing import Optional, List
+
+import torch
+import torchaudio
+from loguru import logger
+from tqdm import tqdm
+from huggingface_hub import snapshot_download
+
+from transformers import UMT5EncoderModel, AutoTokenizer
+from diffusers.utils.torch_utils import randn_tensor
+from diffusers.pipelines.stable_diffusion_3.pipeline_stable_diffusion_3 import retrieve_timesteps
+
+from acestep.music_dcae.music_dcae_pipeline import MusicDCAE
+from acestep.models.ace_step_transformer import ACEStepTransformer2DModel
+from acestep.schedulers.scheduling_flow_match_euler_discrete import FlowMatchEulerDiscreteScheduler
+from acestep.schedulers.scheduling_flow_match_heun_discrete import FlowMatchHeunDiscreteScheduler
+from acestep.schedulers.scheduling_flow_match_pingpong import FlowMatchPingPongScheduler
+from acestep.apg_guidance import apg_forward, MomentumBuffer, cfg_forward, cfg_zero_star, cfg_double_condition_forward
+from acestep.language_segmentation import LangSegment, language_filters
+from acestep.models.lyrics_utils.lyric_tokenizer import VoiceBpeTokenizer
+
+# NOTE: Use a non-relative import so this file can run both
+# as a package module *and* as a flat script in Replicate/Cog.
+# If your project is packaged and this file is inside the
+# 'acestep' package, you may also use:
+#   from acestep.cpu_offload import cpu_offload
+# but avoid a leading dot unless you are sure package imports
+# are set up correctly.
+try:
+    from cpu_offload import cpu_offload
+except ImportError:
+    from .cpu_offload import cpu_offload
+
+
+# ---- torch runtime knobs -----------------------------------------------------
+
+torch.backends.cudnn.benchmark = False
+torch.backends.cudnn.deterministic = True
+torch.backends.cuda.matmul.allow_tf32 = True
+torch.set_float32_matmul_precision("high")
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
+
+# ---- small utils -------------------------------------------------------------
+
+def ensure_directory_exists(directory: str):
+    directory = str(directory)
+    if directory and not os.path.exists(directory):
+        os.makedirs(directory, exist_ok=True)
+
+def _frames_per_second(sample_rate: int) -> float:
+    """MusicDCAE latent fps: (SR / (HOP * RATIO)) with HOP=512, RATIO=8."""
+    return float(sample_rate) / (512.0 * 8.0)
+
+def _rms(v: torch.Tensor, eps: float = 1e-12) -> float:
+    return float(torch.sqrt(torch.clamp((v.float() ** 2).mean(), eps)).detach().cpu())
+
+def _db(x: float, floor: float = -80.0) -> float:
+    if x <= 0:
+        return floor
+    return max(floor, 20.0 * math.log10(x))
+
+def _avg_time(x: torch.Tensor, k: int = 5) -> torch.Tensor:
+    """Tiny smoothing across time axis for bootstrap tiles."""
+    B, C, H, T = x.shape
+    y = x.to(torch.float32).view(B * C, H, T)
+    y = torch.nn.functional.avg_pool1d(y, kernel_size=k, stride=1, padding=k // 2)
+    return y.view(B, C, H, T).to(x.dtype)
+
+def _match_rms_like(z: torch.Tensor, ref: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+    def _r(x): return torch.sqrt(torch.clamp((x * x).mean(dim=-1, keepdim=True), eps))
+    return z * (_r(ref) / (_r(z) + eps))
+
+def _match_global_stats(z: torch.Tensor, ref: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+    m_ref = ref.mean(dim=(1, 2, 3), keepdim=True)
+    s_ref = ref.std(dim=(1, 2, 3), keepdim=True) + eps
+    m_z = z.mean(dim=(1, 2, 3), keepdim=True)
+    s_z = z.std(dim=(1, 2, 3), keepdim=True) + eps
+    return (z - m_z) * (s_ref / s_z) + m_ref
+
+
+# ---- language / lyrics -------------------------------------------------------
+
+SUPPORT_LANGUAGES = {
+    "en": 259, "de": 260, "fr": 262, "es": 284, "it": 285, "pt": 286, "pl": 294,
+    "tr": 295, "ru": 267, "cs": 293, "nl": 297, "ar": 5022, "zh": 5023, "ja": 5412,
+    "hu": 5753, "ko": 6152, "hi": 6680,
+}
+_structure_re = re.compile(r"\[.*?\]")
+
+REPO_ID = "ACE-Step/ACE-Step-v1-3.5B"
+REPO_ID_QUANT = REPO_ID + "-q4-K-M"  # not used here, but kept for parity
+
+
+@dataclass
+class DebugCfg:
+    enabled: bool = False
+    step_every: int = 10
+    run_tag: str = ""
+
+
+# ---- pipeline ----------------------------------------------------------------
+
+class ACEStepPipeline:
+    """
+    Focused pipeline exposing only two high-level tasks:
+      - repaint: modify/inpaint a time window [repaint_start, repaint_end] in the source
+      - extend : right-only extension to a target total duration by tiling an edge motif,
+                 then running a masked repaint over the padded tail
+    """
+
+    def __init__(
+        self,
+        checkpoint_dir: Optional[str] = None,
+        device_id: int = 0,
+        dtype: str = "bfloat16",
+        persistent_storage_path: Optional[str] = None,
+        torch_compile: bool = False,
+        cpu_offload: bool = False,
+        quantized: bool = False,
+        overlapped_decode: bool = False,
+        **_: dict,
+    ):
+        # where weights live
+        if not checkpoint_dir:
+            if persistent_storage_path is None:
+                checkpoint_dir = os.path.join(os.path.expanduser("~"), ".cache/ace-step/checkpoints")
+            else:
+                checkpoint_dir = os.path.join(persistent_storage_path, "checkpoints")
+        ensure_directory_exists(checkpoint_dir)
+        self.checkpoint_dir = checkpoint_dir
+
+        # device/dtype
+        device = torch.device(f"cuda:{device_id}") if torch.cuda.is_available() else torch.device("cpu")
+        if device.type == "cpu" and torch.backends.mps.is_available():
+            device = torch.device("mps")
+        self.dtype = torch.bfloat16 if dtype == "bfloat16" else torch.float32
+        if device.type == "mps":
+            self.dtype = torch.float32
+        self.device = device
+
+        self.loaded = False
+        self.torch_compile = torch_compile
+        self.cpu_offload = cpu_offload
+        self.quantized = quantized
+        self.overlapped_decode = overlapped_decode
+
+        self.lora_path = "none"
+        self.lora_weight = 1.0
+
+        # text/lyrics helpers
+        self.lang_segment = LangSegment()
+        self.lang_segment.setfilters(language_filters.default)
+        self.lyric_tokenizer = VoiceBpeTokenizer()
+
+        self.debug = DebugCfg(False)
+
+    # ---- checkpoint load -----------------------------------------------------
+
+    def _resolve_repo_cache(self, checkpoint_dir: Optional[str], repo_id: str) -> str:
+        """Resolve local checkpoint cache (or download into cache)."""
+        checkpoint_dir_models = None
+        if checkpoint_dir is not None:
+            required = ["music_dcae_f8c8", "music_vocoder", "ace_step_transformer", "umt5-base"]
+            if all(os.path.exists(os.path.join(checkpoint_dir, d)) for d in required):
+                logger.info(f"Using local checkpoints: {checkpoint_dir}")
+                checkpoint_dir_models = checkpoint_dir
+        
+        if checkpoint_dir_models is None:
+            if checkpoint_dir is None:
+                logger.info(f"Downloading models from HF: {repo_id}")
+                checkpoint_dir_models = snapshot_download(repo_id)
+            else:
+                logger.info(f"Downloading models from HF: {repo_id} → {checkpoint_dir}")
+                checkpoint_dir_models = snapshot_download(repo_id, cache_dir=checkpoint_dir)
+
+        return checkpoint_dir_models
+
+    def load_checkpoint(self, checkpoint_dir: Optional[str] = None):
+        ckdir = self._resolve_repo_cache(checkpoint_dir or self.checkpoint_dir, REPO_ID)
+        dcae_path = os.path.join(ckdir, "music_dcae_f8c8")
+        voc_path = os.path.join(ckdir, "music_vocoder")
+        ace_path = os.path.join(ckdir, "ace_step_transformer")
+        txt_path = os.path.join(ckdir, "umt5-base")
+
+        # core models
+        self.ace_step_transformer = ACEStepTransformer2DModel.from_pretrained(ace_path, torch_dtype=self.dtype)
+        self.music_dcae = MusicDCAE(dcae_checkpoint_path=dcae_path, vocoder_checkpoint_path=voc_path)
+        self.text_encoder_model = UMT5EncoderModel.from_pretrained(txt_path, torch_dtype=self.dtype).eval()
+        self.text_tokenizer = AutoTokenizer.from_pretrained(txt_path)
+
+        # place on device / dtype
+        tgt = "cpu" if self.cpu_offload else self.device
+        self.ace_step_transformer = self.ace_step_transformer.to(tgt).eval().to(self.dtype)
+        self.music_dcae = self.music_dcae.to(tgt).eval().to(self.dtype)
+        self.text_encoder_model = self.text_encoder_model.to(tgt).eval().to(self.dtype)
+        self.text_encoder_model.requires_grad_(False)
+
+        # optional compile
+        if self.torch_compile and self.device.type == "cuda" and not self.quantized:
+            self.ace_step_transformer = torch.compile(self.ace_step_transformer)
+            self.music_dcae = torch.compile(self.music_dcae)
+            self.text_encoder_model = torch.compile(self.text_encoder_model)
+
+        self.loaded = True
+        logger.info(f"[ENV] device={self.device} dtype={self.dtype} torch={torch.__version__}")
+
+    # ---- memory hygiene ------------------------------------------------------
+
+    def cleanup_memory(self):
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            allocated = torch.cuda.memory_allocated() / (1024 ** 3)
+            reserved = torch.cuda.memory_reserved() / (1024 ** 3)
+            logger.info(f"GPU Memory: {allocated:.2f}GB allocated, {reserved:.2f}GB reserved")
+        import gc
+        gc.collect()
+
+    # ---- text / lyrics encoders ---------------------------------------------
+
+    @cpu_offload("text_encoder_model")
+    def get_text_embeddings(self, texts: List[str], text_max_length: int = 256):
+        tok = self.text_tokenizer(
+            texts, return_tensors="pt", padding=True, truncation=True, max_length=text_max_length
+        )
+        tok = {k: v.to(self.device) for k, v in tok.items()}
+        if self.text_encoder_model.device != self.device:
+            self.text_encoder_model.to(self.device)
+        with torch.no_grad():
+            out = self.text_encoder_model(**tok)
+        return out.last_hidden_state, tok["attention_mask"]
+
+    def get_lang(self, text: str) -> str:
+        lang = "en"
+        try:
+            _ = self.lang_segment.getTexts(text)
+            counts = self.lang_segment.getCounts()
+            lang = counts[0][0]
+            if len(counts) > 1 and lang == "en":
+                lang = counts[1][0]
+        except Exception:
+            lang = "en"
+        return "zh" if "zh" in lang else ("es" if "spa" in lang else (lang if lang in SUPPORT_LANGUAGES else "en"))
+
+    def tokenize_lyrics(self, lyrics: str, debug: bool = False) -> List[int]:
+        if not lyrics:
+            return [0]
+        lines = lyrics.split("\n")
+        ids = [261]
+        for line in lines:
+            s = line.strip()
+            if not s:
+                ids += [2]
+                continue
+            lang = self.get_lang(s)
+            try:
+                tks = self.lyric_tokenizer.encode(s, "en" if _structure_re.match(s) else lang)
+                if debug:
+                    toks = self.lyric_tokenizer.batch_decode([[tid] for tid in tks])
+                    logger.info(f"[LYR] {s} -> {lang} -> {toks}")
+                ids = ids + tks + [2]
+            except Exception as e:
+                logger.warning(f"tokenize error {e} for line {s} lang={lang}")
+        return ids
+
+    # ---- random seeds --------------------------------------------------------
+
+    def set_seeds(self, batch_size: int, manual_seeds: Optional[List[int]] = None):
+        def _normalize(inp):
+            if inp is None:
+                return None
+            if isinstance(inp, int):
+                return [inp]
+            if isinstance(inp, str):
+                return [int(s) for s in inp.split(",")] if "," in inp else [int(inp)]
+            if isinstance(inp, (list, tuple)):
+                return [int(s) for s in inp]
+            return None
+
+        seeds = _normalize(manual_seeds)
+        gens = [torch.Generator(device=self.device) for _ in range(batch_size)]
+        actual = []
+        for i in range(batch_size):
+            s = seeds[i] if (seeds and i < len(seeds)) else (seeds[-1] if seeds else torch.randint(0, 2**32, (1,)).item())
+            gens[i].manual_seed(int(s))
+            actual.append(int(s))
+        return gens, actual
+
+    # ---- encode / decode latents --------------------------------------------
+
+    @cpu_offload("music_dcae")
+    def infer_latents(self, input_audio_path: Optional[str]) -> Optional[torch.Tensor]:
+        if input_audio_path is None:
+            return None
+        try:
+            audio, sr = self.music_dcae.load_audio(input_audio_path)
+            audio = audio.unsqueeze(0).to(device=self.device, dtype=self.dtype)
+            latents, _ = self.music_dcae.encode(audio, sr=sr)
+            return latents
+        except Exception as e:
+            logger.error(f"Failed to load/encode audio from {input_audio_path}: {e}")
+            return None
+
+    @cpu_offload("music_dcae")
+    def latents2audio(
+        self,
+        latents: torch.Tensor,
+        target_wav_duration_second: float,
+        sample_rate: int = 48000,
+        save_path: Optional[str] = None,
+        format: str = "wav",
+    ) -> List[str]:
+        bs = latents.shape[0]
+        with torch.no_grad():
+            if self.overlapped_decode and target_wav_duration_second > 48:
+                _, wavs = self.music_dcae.decode_overlap(latents, sr=sample_rate)
+            else:
+                _, wavs = self.music_dcae.decode(latents, sr=sample_rate)
+        wavs = [w.cpu().float() for w in wavs]
+
+        paths: List[str] = []
+        for i in tqdm(range(bs), disable=(bs <= 1)):
+            paths.append(self._save_wav(wavs[i], i, save_path, sample_rate, format))
+        return paths
+
+    def _save_wav(self, wav: torch.Tensor, idx: int, save_path: Optional[str], sample_rate: int, format: str) -> str:
+        if save_path is None:
+            base = "./outputs"
+            ensure_directory_exists(base)
+            out = f"{base}/output_{time.strftime('%Y%m%d%H%M%S')}_{idx}.{format}"
+        else:
+            ensure_directory_exists(os.path.dirname(save_path) or ".")
+            out = (
+                os.path.join(save_path, f"output_{time.strftime('%Y%m%d%H%M%S')}_{idx}.{format}")
+                if os.path.isdir(save_path)
+                else save_path
+            )
+
+        fmt = (format or "wav").lower()
+        try:
+            if fmt in ("wav", "ogg"):
+                torchaudio.save(out, wav.float(), sample_rate=sample_rate, format=fmt)
+            elif fmt == "mp3":
+                try:
+                    torchaudio.save(out, wav.float(), sample_rate=sample_rate, format="mp3")
+                except Exception as e:
+                    logger.warning(f"MP3 save failed ({e}); falling back to WAV.")
+                    out = out.rsplit(".", 1)[0] + ".wav"
+                    torchaudio.save(out, wav.float(), sample_rate=sample_rate, format="wav")
+            else:
+                logger.warning(f"Unknown format '{format}', saving as WAV instead.")
+                out = out.rsplit(".", 1)[0] + ".wav"
+                torchaudio.save(out, wav.float(), sample_rate=sample_rate, format="wav")
+        except Exception as e:
+            logger.warning(f"Primary save failed ({e}); attempting WAV fallback.")
+            try:
+                out = out.rsplit(".", 1)[0] + ".wav"
+            except Exception:
+                out = f"{out}.wav"
+            torchaudio.save(out, wav.float(), sample_rate=sample_rate, format="wav")
+
+        logger.info(f"Saved audio to {out}")
+        return out
+
+    # ---- core diffusion (generate/extend/repaint) ---------------------------
+
+    @cpu_offload("ace_step_transformer")
+    @torch.no_grad()
+    def _text2music_diffusion(
+        self,
+        *,
+        duration: float,                    # target duration in seconds
+        prompt_hid: torch.Tensor,           # (B, L, D)
+        prompt_mask: torch.Tensor,          # (B, L)
+        lyric_ids: torch.Tensor,            # (B, L_lyr)
+        lyric_mask: torch.Tensor,           # (B, L_lyr)
+        infer_steps: int,
+        scheduler_type: str,
+        cfg_type: str,
+        guidance_scale: float,
+        omega_scale: float,
+        guidance_interval: float,
+        guidance_interval_decay: float,
+        min_guidance_scale: float,
+        guidance_scale_text: float = 0.0,
+        guidance_scale_lyric: float = 0.0,
+        random_generators: List[torch.Generator],
+        sample_rate: int,
+    ) -> torch.Tensor:
+        """Pure text-to-music generation without source audio."""
+
+        # scheduler
+        if scheduler_type == "euler":
+            scheduler = FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, shift=3.0)
+        elif scheduler_type == "heun":
+            scheduler = FlowMatchHeunDiscreteScheduler(num_train_timesteps=1000, shift=3.0)
+        elif scheduler_type == "pingpong":
+            scheduler = FlowMatchPingPongScheduler(num_train_timesteps=1000, shift=3.0)
+        else:
+            raise ValueError(f"Unknown scheduler_type: {scheduler_type}")
+
+        # fps for latent timing
+        fps = _frames_per_second(sample_rate)
+        frame_length = int(duration * fps)
+        
+        B = prompt_hid.shape[0]
+        
+        # create initial target latents (pure noise)
+        target_latents = randn_tensor(
+            shape=(B, 8, 16, frame_length),
+            generator=random_generators,
+            device=self.device,
+            dtype=self.dtype,
+        )
+
+        # timesteps
+        timesteps, num_steps = retrieve_timesteps(
+            scheduler, num_inference_steps=infer_steps, device=self.device, timesteps=None
+        )
+
+        # build encoder features
+        spk = torch.zeros(B, 512, device=self.device, dtype=self.dtype)
+        enc_states, enc_mask = self.ace_step_transformer.encode(
+            prompt_hid, prompt_mask, spk, lyric_ids, lyric_mask
+        )
+        # unconditional stream (zeros)
+        enc_states_null, _ = self.ace_step_transformer.encode(
+            torch.zeros_like(prompt_hid), prompt_mask, torch.zeros_like(spk),
+            torch.zeros_like(lyric_ids), lyric_mask
+        )
+
+        # guidance window
+        start_idx = int(num_steps * ((1 - guidance_interval) / 2))
+        end_idx = int(num_steps * (guidance_interval / 2 + 0.5))
+
+        attn_mask = torch.ones(B, frame_length, device=self.device, dtype=torch.bool)
+        momentum = MomentumBuffer()
+
+        # diffusion
+        for i, t in tqdm(enumerate(timesteps), total=num_steps, disable=(num_steps <= 12)):
+            latents = target_latents
+            in_guidance = (start_idx <= i < end_idx)
+
+            if in_guidance:
+                # guidance code
+                if guidance_interval_decay > 0:
+                    den = max(1, (end_idx - start_idx - 1))
+                    prog = (i - start_idx) / den
+                    cfg_now = guidance_scale - (guidance_scale - min_guidance_scale) * prog * guidance_interval_decay
+                else:
+                    cfg_now = guidance_scale
+
+                timestep = t.expand(latents.shape[0])
+                out_len = latents.shape[-1]
+
+                cond = self.ace_step_transformer.decode(
+                    hidden_states=latents, attention_mask=attn_mask,
+                    encoder_hidden_states=enc_states, encoder_hidden_mask=enc_mask,
+                    output_length=out_len, timestep=timestep
+                ).sample
+                uncond = self.ace_step_transformer.decode(
+                    hidden_states=latents, attention_mask=attn_mask,
+                    encoder_hidden_states=enc_states_null, encoder_hidden_mask=enc_mask,
+                    output_length=out_len, timestep=timestep
+                ).sample
+
+                if cfg_type == "apg":
+                    noise = apg_forward(pred_cond=cond, pred_uncond=uncond,
+                                        guidance_scale=cfg_now, momentum_buffer=momentum)
+                elif cfg_type == "cfg":
+                    # Use double condition guidance if text/lyric guidance scales are provided
+                    if guidance_scale_text > 0 or guidance_scale_lyric > 0:
+                        # Get text-only condition (without lyrics)
+                        text_only_hid = prompt_hid.clone()
+                        text_only_mask = prompt_mask.clone()
+                        text_only_lyric_ids = torch.zeros_like(lyric_ids)
+                        text_only_lyric_mask = torch.zeros_like(lyric_mask)
+                        
+                        # Create text-only encoder states
+                        text_only_enc_states, text_only_enc_mask = self.ace_step_transformer.encode(
+                            encoder_text_hidden_states=text_only_hid,
+                            text_attention_mask=text_only_mask,
+                            lyric_token_idx=text_only_lyric_ids,
+                            lyric_mask=text_only_lyric_mask,
+                        )
+                        
+                        # Get text-only condition output
+                        text_only_cond = self.ace_step_transformer.decode(
+                            hidden_states=latents, attention_mask=attn_mask,
+                            encoder_hidden_states=text_only_enc_states, encoder_hidden_mask=text_only_enc_mask,
+                            output_length=out_len, timestep=timestep
+                        ).sample
+                        
+                        noise = cfg_double_condition_forward(
+                            cond_output=cond,
+                            uncond_output=uncond,
+                            only_text_cond_output=text_only_cond,
+                            guidance_scale_text=guidance_scale_text,
+                            guidance_scale_lyric=guidance_scale_lyric
+                        )
+                    else:
+                        noise = cfg_forward(cond_output=cond, uncond_output=uncond, cfg_strength=cfg_now)
+                elif cfg_type == "cfg_star":
+                    noise = cfg_zero_star(noise_pred_with_cond=cond, noise_pred_uncond=uncond,
+                                          guidance_scale=cfg_now, i=i, zero_steps=1, use_zero_init=True)
+                else:
+                    noise = cond
+            else:
+                timestep = t.expand(latents.shape[0])
+                noise = self.ace_step_transformer.decode(
+                    hidden_states=latents, attention_mask=attn_mask,
+                    encoder_hidden_states=enc_states, encoder_hidden_mask=enc_mask,
+                    output_length=latents.shape[-1], timestep=timestep
+                ).sample
+
+            # Normal diffusion step
+            target_latents = scheduler.step(
+                model_output=noise, timestep=t, sample=target_latents,
+                return_dict=False, omega=omega_scale,
+                generator=(random_generators[0] if random_generators else None)
+            )[0]
+
+        return target_latents
+
+    @cpu_offload("ace_step_transformer")
+    @torch.no_grad()
+    def _extend_repaint_diffusion(
+        self,
+        *,
+        task: str,                      # "extend" | "repaint"
+        src_latents: torch.Tensor,      # (B,8,16,Tsrc)
+        repaint_start_sec: float,       # repaint only; ignored for extend
+        repaint_end_sec: float,         # repaint: end sec; extend: TARGET TOTAL seconds
+        prompt_hid: torch.Tensor,       # (B, L, D)
+        prompt_mask: torch.Tensor,      # (B, L)
+        lyric_ids: torch.Tensor,        # (B, L_lyr)
+        lyric_mask: torch.Tensor,       # (B, L_lyr)
+        infer_steps: int,
+        scheduler_type: str,
+        cfg_type: str,
+        guidance_scale: float,
+        omega_scale: float,
+        guidance_interval: float,
+        guidance_interval_decay: float,
+        min_guidance_scale: float,
+        guidance_scale_text: float = 0.0,
+        guidance_scale_lyric: float = 0.0,
+        retake_random_generators: List[torch.Generator],
+        retake_variance: float,
+        seam_seconds: float,
+        sample_rate: int,
+        extend_bootstrap_edge_sec: float,
+    ) -> torch.Tensor:
+
+        # scheduler
+        if scheduler_type == "euler":
+            scheduler = FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, shift=3.0)
+        elif scheduler_type == "heun":
+            scheduler = FlowMatchHeunDiscreteScheduler(num_train_timesteps=1000, shift=3.0)
+        elif scheduler_type == "pingpong":
+            scheduler = FlowMatchPingPongScheduler(num_train_timesteps=1000, shift=3.0)
+        else:
+            raise ValueError(f"Unknown scheduler_type: {scheduler_type}")
+
+        # fps for latent timing (MusicDCAE is 44.1k native for src latents)
+        fps_src = _frames_per_second(44100)
+        fps_out = _frames_per_second(sample_rate) if task == "repaint" else fps_src
+
+        # source & frame length
+        x0 = src_latents
+        B, C, H, Tsrc = x0.shape
+        frame_length = Tsrc
+
+        # map times to frames
+        def sec_to_frames(sec: float, fps: float) -> int:
+            return int(round(max(0.0, sec) * fps))
+
+        # create initial target latents (pure noise)
+        target_latents = randn_tensor(
+            shape=(B, 8, 16, frame_length),
+            generator=retake_random_generators,
+            device=self.device,
+            dtype=self.dtype,
+        )
+
+        # build repaint/extend mask + seed z0
+        repaint_mask = torch.zeros_like(x0)
+        z0 = None
+        is_extend = False
+
+        if task == "repaint":
+            # --- match original frame math (fixed 44.1k) ---
+            def _sec_to_frames_ace441(s: float) -> int:
+                return int(s * 44100 / 512 / 8)
+
+            s_f = _sec_to_frames_ace441(repaint_start_sec)
+            e_f = _sec_to_frames_ace441(repaint_end_sec)
+
+            # clamp to [0, Tsrc] to avoid OOB
+            s_f = max(0, min(Tsrc, s_f))
+            e_f = max(0, min(Tsrc, e_f))
+            if e_f <= s_f:
+                raise ValueError("repaint_end must be > repaint_start")
+
+            # binary repaint mask exactly like original
+            repaint_mask = torch.zeros_like(x0)
+            repaint_mask[..., s_f:e_f] = 1.0
+
+            # --- retake noise: rotate between two noises; DO NOT anchor to x0 here ---
+            alpha = float(retake_variance)
+            # angle = α * π/2
+            angle = torch.tensor(alpha * math.pi / 2, device=self.device, dtype=self.dtype)
+
+            # ε1 = your current random init (target_latents), ε2 = new random noise
+            retake_latents = randn_tensor(
+                shape=target_latents.shape,
+                generator=retake_random_generators,
+                device=self.device,
+                dtype=self.dtype,
+            )
+            repaint_noise = torch.cos(angle) * target_latents + torch.sin(angle) * retake_latents
+
+            # only write the rotated noise inside the mask; keep *pure noise* outside
+            z0 = torch.where(repaint_mask == 1.0, repaint_noise, target_latents)
+
+            # (Optional) debug logs similar to your style
+            with torch.no_grad():
+                m = (repaint_mask > 0).to(self.dtype)
+                denom = m.sum().clamp_min(1.0)
+                # compare to pure noise baseline to indicate injected rotation power
+                delta = ((repaint_noise - target_latents) * m).pow(2).sum() / denom
+                delta_rms = torch.sqrt(torch.clamp(delta, 1e-12)).item()
+                logger.info(f"[REPAINT] rotate α={alpha:.3f}  window_rms={_db(delta_rms):.1f} dB")
+                logger.info(f"[REPAINT] frames=({s_f},{e_f}) / {Tsrc} "
+                            f"(≈{s_f/_frames_per_second(44100):.2f}s→{e_f/_frames_per_second(44100):.2f}s)")
+
+        else:  # --- extend (right-only to target total seconds) ---
+            target_total_sec = float(repaint_end_sec)
+            want_f = max(Tsrc, sec_to_frames(target_total_sec, fps_src))
+            cap_f = int(round(240.0 * fps_src))
+            if want_f > cap_f:
+                raise ValueError(f"Extend target exceeds cap: want={want_f}f, cap={cap_f}f (240s)")
+
+            right_pad = max(0, want_f - Tsrc)
+            if right_pad > 0:
+                # 1) expand source and prep mask container
+                x0 = torch.nn.functional.pad(x0, (0, right_pad), "constant", 0)
+                frame_length = x0.shape[-1]
+                repaint_mask = torch.zeros_like(x0)
+                is_extend = True
+
+                # 2) tile last EDGE seconds as tail motif
+                EDGE = max(64, sec_to_frames(extend_bootstrap_edge_sec, fps_src))
+                core = x0[..., :Tsrc]
+                edge = _avg_time(x0[..., Tsrc-EDGE:Tsrc] if Tsrc >= EDGE else x0[..., :Tsrc], k=7)
+
+                reps = (right_pad + edge.shape[-1] - 1) // edge.shape[-1]
+                tiled = edge.repeat(1, 1, 1, reps)[..., :right_pad]
+
+                # 3) latent seed crossfade exactly at seam (keeps perceptual continuity in x0)
+                ramp_L_seed = min(int(round(seam_seconds * fps_src)), right_pad)
+                if ramp_L_seed > 0:
+                    fade = torch.linspace(0.0, 1.0, steps=ramp_L_seed,
+                                          device=self.device, dtype=self.dtype)[None, None, None, :]
+                    cross = (1.0 - fade) * core[..., -ramp_L_seed:] + fade * tiled[..., :ramp_L_seed]
+                    tiled = torch.cat([cross, tiled[..., ramp_L_seed:]], dim=-1)
+
+                # x0 becomes (core + crossfaded tile) so the source trajectory is musical
+                x0 = torch.cat([core, tiled], dim=-1)
+
+                # 4) seam-aware repaint mask: ramp to 1.0 just before seam, then 1.0 over tail
+                pre_seconds = max(0.0, seam_seconds)
+                pre_L = min(int(round(pre_seconds * fps_src)), Tsrc)
+                seam_src_start = Tsrc - pre_L
+                seam_pad_start = Tsrc
+
+                if pre_L > 0:
+                    pre_ramp = torch.linspace(0.0, 1.0, steps=pre_L,
+                                              device=self.device, dtype=self.dtype)[None, None, None, :]
+                    repaint_mask[..., seam_src_start:Tsrc] = torch.maximum(
+                        repaint_mask[..., seam_src_start:Tsrc], pre_ramp
+                    )
+                if right_pad > 0:
+                    repaint_mask[..., seam_pad_start : seam_pad_start + right_pad] = 1.0
+
+                # 5) (REQUIRED) re-sample ε1 to the NEW length
+                target_latents = randn_tensor(
+                    shape=(B, 8, 16, frame_length),
+                    generator=retake_random_generators,
+                    device=self.device,
+                    dtype=self.dtype,
+                )
+
+                # 6) MATCH REPAINT SEEDING EXACTLY:
+                #    z0 is noise everywhere; inside the mask we rotate between ε1 and ε2.
+                alpha = float(retake_variance)
+                angle = torch.tensor(alpha * math.pi / 2, device=self.device, dtype=self.dtype)
+
+                eps1 = target_latents  # current random init
+                eps2 = randn_tensor(
+                    shape=target_latents.shape,
+                    generator=retake_random_generators,
+                    device=self.device,
+                    dtype=self.dtype,
+                )
+                rotated_noise = torch.cos(angle) * eps1 + torch.sin(angle) * eps2
+                z0 = torch.where(repaint_mask > 0, rotated_noise, eps1)  # noise-only seeding
+
+                # (optional) debug
+                with torch.no_grad():
+                    m = (repaint_mask > 0).to(self.dtype)
+                    denom = m.sum().clamp_min(1.0)
+                    delta = ((rotated_noise - eps1) * m).pow(2).sum() / denom
+                    delta_rms = torch.sqrt(torch.clamp(delta, 1e-12)).item()
+                    logger.info(f"[EXTEND] rotate α={alpha:.3f}  masked_rms={_db(delta_rms):.1f} dB")
+
+                logger.info(
+                    f"[EXTEND] src={Tsrc}f (≈{Tsrc/fps_src:.2f}s) → new={frame_length}f "
+                    f"(+{right_pad}f), seam_pre={pre_L}f (mask hits 1.0 at seam)"
+                )
+
+            else:
+                # no right pad; nothing to repaint
+                repaint_mask = torch.zeros_like(x0)
+                z0 = target_latents  # any noise; will be ignored since mask==0
+                logger.info("[EXTEND] right_pad=0 (target length ≤ source length); no repaint region.")
+
+        # timesteps
+        timesteps, num_steps = retrieve_timesteps(
+            scheduler, num_inference_steps=infer_steps, device=self.device, timesteps=None
+        )
+
+        # build encoder features (single condition stream; ERG off in this minimal variant)
+        spk = torch.zeros(B, 512, device=self.device, dtype=self.dtype)
+        enc_states, enc_mask = self.ace_step_transformer.encode(
+            prompt_hid, prompt_mask, spk, lyric_ids, lyric_mask
+        )
+        # unconditional stream (zeros)
+        enc_states_null, _ = self.ace_step_transformer.encode(
+            torch.zeros_like(prompt_hid), prompt_mask, torch.zeros_like(spk),
+            torch.zeros_like(lyric_ids), lyric_mask
+        )
+
+        # guidance window
+        start_idx = int(num_steps * ((1 - guidance_interval) / 2))
+        end_idx = int(num_steps * (guidance_interval / 2 + 0.5))
+        # if is_extend:
+        #     start_idx, end_idx = 0, num_steps
+        #     guidance_interval_decay = 1.2 if guidance_interval_decay == 0.0 else guidance_interval_decay
+        #     min_guidance_scale = max(6.0, float(min_guidance_scale))
+        #     omega_scale = min(10.0, float(omega_scale))
+
+        attn_mask = torch.ones(B, frame_length, device=self.device, dtype=torch.bool)
+        momentum = MomentumBuffer()
+
+        # repaint strength → choose step index where masked ODE-like blending begins
+        repaint_frac = float(retake_variance)
+        n_min = max(1, min(int(infer_steps * (1 - repaint_frac)), infer_steps - 2))
+
+        # ORIGINAL-STYLE flow control flags
+        is_repaint_mode = (task == "repaint") or is_extend
+        alpha = float(retake_variance)
+
+        # OPTIONAL UX guard to avoid surprises when α=0 (not in upstream):
+        # if is_repaint_mode and alpha == 0.0:
+        #     logger.info("retake_variance=0 → bypass repaint/extend; returning source unchanged.")
+        #     return x0
+
+        # diffusion
+        for i, t in tqdm(enumerate(timesteps), total=num_steps, disable=(num_steps <= 12)):
+
+            # ----- ORIGINAL BEHAVIOR: skip everything before repaint starts -----
+            if is_repaint_mode and i < n_min:
+                continue
+
+            latents = target_latents
+            in_guidance = (start_idx <= i < end_idx)
+
+            if in_guidance:
+                # (unchanged guidance code)
+                if guidance_interval_decay > 0:
+                    den = max(1, (end_idx - start_idx - 1))
+                    prog = (i - start_idx) / den
+                    cfg_now = guidance_scale - (guidance_scale - min_guidance_scale) * prog * guidance_interval_decay
+                else:
+                    cfg_now = guidance_scale
+
+                timestep = t.expand(latents.shape[0])
+                out_len = latents.shape[-1]
+
+                cond = self.ace_step_transformer.decode(
+                    hidden_states=latents, attention_mask=attn_mask,
+                    encoder_hidden_states=enc_states, encoder_hidden_mask=enc_mask,
+                    output_length=out_len, timestep=timestep
+                ).sample
+                uncond = self.ace_step_transformer.decode(
+                    hidden_states=latents, attention_mask=attn_mask,
+                    encoder_hidden_states=enc_states_null, encoder_hidden_mask=enc_mask,
+                    output_length=out_len, timestep=timestep
+                ).sample
+
+                if cfg_type == "apg":
+                    noise = apg_forward(pred_cond=cond, pred_uncond=uncond,
+                                        guidance_scale=cfg_now, momentum_buffer=momentum)
+                elif cfg_type == "cfg":
+                    # Use double condition guidance if text/lyric guidance scales are provided
+                    if guidance_scale_text > 0 or guidance_scale_lyric > 0:
+                        # Get text-only condition (without lyrics)
+                        text_only_hid = prompt_hid.clone()
+                        text_only_mask = prompt_mask.clone()
+                        text_only_lyric_ids = torch.zeros_like(lyric_ids)
+                        text_only_lyric_mask = torch.zeros_like(lyric_mask)
+                        
+                        # Create text-only encoder states
+                        text_only_enc_states, text_only_enc_mask = self.ace_step_transformer.encode(
+                            encoder_text_hidden_states=text_only_hid,
+                            text_attention_mask=text_only_mask,
+                            lyric_token_idx=text_only_lyric_ids,
+                            lyric_mask=text_only_lyric_mask,
+                        )
+                        
+                        # Get text-only condition output
+                        text_only_cond = self.ace_step_transformer.decode(
+                            hidden_states=latents, attention_mask=attn_mask,
+                            encoder_hidden_states=text_only_enc_states, encoder_hidden_mask=text_only_enc_mask,
+                            output_length=out_len, timestep=timestep
+                        ).sample
+                        
+                        noise = cfg_double_condition_forward(
+                            cond_output=cond,
+                            uncond_output=uncond,
+                            only_text_cond_output=text_only_cond,
+                            guidance_scale_text=guidance_scale_text,
+                            guidance_scale_lyric=guidance_scale_lyric
+                        )
+                    else:
+                        noise = cfg_forward(cond_output=cond, uncond_output=uncond, cfg_strength=cfg_now)
+                elif cfg_type == "cfg_star":
+                    noise = cfg_zero_star(noise_pred_with_cond=cond, noise_pred_uncond=uncond,
+                                          guidance_scale=cfg_now, i=i, zero_steps=1, use_zero_init=True)
+                else:
+                    noise = cond
+            else:
+                timestep = t.expand(latents.shape[0])
+                noise = self.ace_step_transformer.decode(
+                    hidden_states=latents, attention_mask=attn_mask,
+                    encoder_hidden_states=enc_states, encoder_hidden_mask=enc_mask,
+                    output_length=latents.shape[-1], timestep=timestep
+                ).sample
+
+            # ----- ORIGINAL BEHAVIOR: initialize from source/noise at i == n_min -----
+            if is_repaint_mode and i == n_min:
+                t_i = t / 1000
+                if z0 is None:
+                    z0 = target_latents  # safety; normally set earlier
+                zt_src = (1 - t_i) * x0 + (t_i) * z0
+                target_latents = zt_src  # start editable trajectory from zt_src
+
+            # ----- Repaint/Extend masked ODE (repo uses hard mask via torch.where) -----
+            if is_repaint_mode and i >= n_min:
+                t_i = t / 1000
+                t_im1 = (timesteps[i + 1] / 1000) if (i + 1 < len(timesteps)) else torch.zeros_like(t_i).to(self.device)
+
+                target_latents = target_latents.to(torch.float32)
+                prev = target_latents + (t_im1 - t_i) * noise
+                prev = prev.to(self.dtype)
+
+                zt_src = (1 - t_im1) * x0 + (t_im1) * z0
+
+                # EXACT upstream behavior: binary mask decides editable vs source trajectory
+                target_latents = torch.where(repaint_mask == 1.0, prev, zt_src)
+
+            else:
+                # Normal diffusion when not in repaint/extend mode
+                target_latents = scheduler.step(
+                    model_output=noise, timestep=t, sample=target_latents,
+                    return_dict=False, omega=omega_scale,
+                    generator=(retake_random_generators[0] if retake_random_generators else None)
+                )[0]
+
+        return target_latents
+
+    # ---- public API ----------------------------------------------------------
+
+    def load_lora(self, lora_name_or_path: str, lora_weight: float):
+        if lora_name_or_path == "none":
+            if self.lora_path != "none":
+                self.ace_step_transformer.unload_lora()
+                self.lora_path = "none"
+            return
+
+        if lora_name_or_path == self.lora_path and abs(lora_weight - self.lora_weight) < 1e-6:
+            return
+
+        # ↓ outdented to function scope (not under the return) ↓
+        if not os.path.exists(lora_name_or_path):
+            lora_download_path = snapshot_download(lora_name_or_path, cache_dir=self.checkpoint_dir)
+        else:
+            lora_download_path = lora_name_or_path
+
+        if self.lora_path != "none":
+            self.ace_step_transformer.unload_lora()
+
+        self.ace_step_transformer.load_lora_adapter(
+            os.path.join(lora_download_path, "pytorch_lora_weights.safetensors"),
+            adapter_name="ace_step_lora", with_alpha=True, prefix=None
+        )
+        from diffusers.utils.peft_utils import set_weights_and_activate_adapters
+        set_weights_and_activate_adapters(self.ace_step_transformer, ["ace_step_lora"], [lora_weight])
+
+        self.lora_path = lora_name_or_path
+        self.lora_weight = lora_weight
+        logger.info(f"[LORA] loaded {lora_name_or_path} (weight={lora_weight})")
+
+    def __call__(
+        self,
+        *,
+        # ---- IO / task -------------------------------------------------------
+        format: str = "wav",
+        sample_rate: int = 48000,
+        save_path: Optional[str] = None,
+
+        task: str = "extend",                       # "extend" | "repaint"
+        src_audio_path: Optional[str] = None,       # required for both tasks
+
+        # repaint: [repaint_start, repaint_end] in seconds
+        # extend : repaint_end = desired TOTAL seconds (right-only)
+        repaint_start: float = 0.0,
+        repaint_end: float = 0.0,
+
+        # ---- text conditions -------------------------------------------------
+        prompt: str = "",
+        lyrics: str = "",
+
+        # ---- diffusion / guidance -------------------------------------------
+        infer_step: int = 60,
+        scheduler_type: str = "euler",
+        cfg_type: str = "apg",
+        guidance_scale: float = 15.0,
+        omega_scale: float = 10.0,
+        guidance_interval: float = 0.5,
+        guidance_interval_decay: float = 1.0,
+        min_guidance_scale: float = 3.0,
+        guidance_scale_text: float = 0.0,
+        guidance_scale_lyric: float = 0.0,
+
+        # ---- seeds / variation ----------------------------------------------
+        manual_seeds: Optional[List[int]] = None,
+        retake_seeds: Optional[List[int]] = None,
+        retake_variance: float = 0.3,     # repaint strength / extend variation
+
+        # ---- extend controls -------------------------------------------------
+        seam_seconds: float = 0.75,
+        extend_bootstrap_edge_sec: float = 2.0,
+
+        # ---- LoRA / batching -------------------------------------------------
+        lora_name_or_path: str = "none",
+        lora_weight: float = 1.0,
+        batch_size: int = 1,
+
+        # diagnostics
+        debug: bool = False,
+    ) -> List[str]:
+        """
+        Returns: list of output audio paths + trailing JSON dump for reproducibility.
+        """
+        if task not in ("extend", "repaint", "generate"):
+            raise ValueError("task must be 'extend', 'repaint', or 'generate'")
+        if task in ("extend", "repaint") and (not src_audio_path or not os.path.exists(src_audio_path)):
+            raise ValueError("src_audio_path is required and must exist for extend/repaint tasks")
+
+        if not self.loaded:
+            logger.info("Loading checkpoints…")
+            self.load_checkpoint(self.checkpoint_dir)
+
+        # LoRA
+        self.load_lora(lora_name_or_path, float(lora_weight))
+
+        # seeds
+        _, actual_seeds = self.set_seeds(batch_size, manual_seeds)
+        retake_gen, actual_retake = self.set_seeds(batch_size, retake_seeds if retake_seeds else manual_seeds)
+
+        # text/lyrics enc
+        prompt_hid, prompt_mask = self.get_text_embeddings([prompt or ""])
+        prompt_hid = prompt_hid.repeat(batch_size, 1, 1)
+        prompt_mask = prompt_mask.repeat(batch_size, 1)
+
+        if lyrics:
+            lyr = self.tokenize_lyrics(lyrics, debug=debug)
+            lyric_ids = torch.tensor(lyr, device=self.device).unsqueeze(0).repeat(batch_size, 1).long()
+            lyric_mask = torch.tensor([1] * len(lyr), device=self.device).unsqueeze(0).repeat(batch_size, 1).long()
+        else:
+            lyric_ids = torch.tensor([0], device=self.device).repeat(batch_size, 1).long()
+            lyric_mask = torch.tensor([0], device=self.device).repeat(batch_size, 1).long()
+
+        # src latents (only for extend/repaint)
+        src_latents = None
+        if task in ("extend", "repaint"):
+            src_latents = self.infer_latents(src_audio_path)
+            if src_latents is None:
+                raise ValueError(f"Failed to load audio from {src_audio_path}")
+
+        # run diffusion
+        t0 = time.time()
+        if task == "generate":
+            latents = self._text2music_diffusion(
+                duration=float(repaint_end),  # use repaint_end as duration for generate
+                prompt_hid=prompt_hid,
+                prompt_mask=prompt_mask,
+                lyric_ids=lyric_ids,
+                lyric_mask=lyric_mask,
+                infer_steps=int(infer_step),
+                scheduler_type=scheduler_type,
+                cfg_type=cfg_type,
+                guidance_scale=float(guidance_scale),
+                omega_scale=float(omega_scale),
+                guidance_interval=float(guidance_interval),
+                guidance_interval_decay=float(guidance_interval_decay),
+                min_guidance_scale=float(min_guidance_scale),
+                guidance_scale_text=float(guidance_scale_text),
+                guidance_scale_lyric=float(guidance_scale_lyric),
+                random_generators=retake_gen,
+                sample_rate=int(sample_rate),
+            )
+        else:
+            latents = self._extend_repaint_diffusion(
+            task=task,
+                src_latents=src_latents,
+            repaint_start_sec=float(repaint_start),
+            repaint_end_sec=float(repaint_end),
+            prompt_hid=prompt_hid,
+            prompt_mask=prompt_mask,
+            lyric_ids=lyric_ids,
+                lyric_mask=lyric_mask,
+            infer_steps=int(infer_step),
+                scheduler_type=scheduler_type,
+                cfg_type=cfg_type,
+            guidance_scale=float(guidance_scale),
+            omega_scale=float(omega_scale),
+            guidance_interval=float(guidance_interval),
+            guidance_interval_decay=float(guidance_interval_decay),
+            min_guidance_scale=float(min_guidance_scale),
+            guidance_scale_text=float(guidance_scale_text),
+            guidance_scale_lyric=float(guidance_scale_lyric),
+            retake_random_generators=retake_gen,
+            retake_variance=float(retake_variance),
+            seam_seconds=float(seam_seconds),
+            sample_rate=int(sample_rate),
+            extend_bootstrap_edge_sec=float(extend_bootstrap_edge_sec),
+        )
+        logger.info(f"[DIFFUSION] {(time.time() - t0):.2f}s  latents={tuple(latents.shape)}  rms={_db(_rms(latents)):.1f} dB")
+
+        # decode
+        # pick output duration: repaint keeps original; extend uses repaint_end (total seconds); generate uses repaint_end as duration
+        if task == "repaint":
+            # measure source seconds at 44.1k latent fps
+            fps_src = _frames_per_second(44100)
+            out_sec = src_latents.shape[-1] / fps_src
+        else:  # extend or generate
+            out_sec = float(repaint_end)
+
+        t1 = time.time()
+        paths = self.latents2audio(
+            latents=latents,
+            target_wav_duration_second=out_sec,
+            save_path=save_path,
+            sample_rate=int(sample_rate),
+            format=format,
+        )
+        logger.info(f"[DECODE] {(time.time() - t1):.2f}s")
+
+        # memory hygiene
+        self.cleanup_memory()
+
+        # metadata (one json per file, co-located)
+        meta = {
+            "task": task,
+            "prompt": prompt,
+            "lyrics": lyrics,
+            "src_audio_path": src_audio_path if task in ("extend", "repaint") else None,
+            "repaint_start": float(repaint_start),
+            "repaint_end": float(repaint_end),
+            "infer_step": int(infer_step),
+            "scheduler_type": scheduler_type,
+            "cfg_type": cfg_type,
+            "guidance_scale": float(guidance_scale),
+            "omega_scale": float(omega_scale),
+            "guidance_interval": float(guidance_interval),
+            "guidance_interval_decay": float(guidance_interval_decay),
+            "min_guidance_scale": float(min_guidance_scale),
+            "retake_variance": float(retake_variance),
+            "seam_seconds": float(seam_seconds),
+            "extend_bootstrap_edge_sec": float(extend_bootstrap_edge_sec),
+            "lora_name_or_path": lora_name_or_path,
+            "lora_weight": float(lora_weight),
+            "timecosts": {},
+            "actual_seeds": actual_seeds,
+            "retake_seeds": actual_retake,
+            "audio_path": None,
+            "format": format,
+            "sample_rate": int(sample_rate),
+        }
+        for p in paths:
+            meta_path = p.replace(f".{format}", "_input_params.json")
+            meta["audio_path"] = p
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=4, ensure_ascii=False)
+
+        return paths + [meta]

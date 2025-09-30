@@ -1,0 +1,2941 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    <title>ACE-Step Music Editor (Local)</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: #212121;
+            color: #ffffff;
+            overflow: hidden;
+            line-height: 1.5;
+        }
+
+        .app-container {
+            display: grid;
+            grid-template-columns: 200px 1fr 380px;
+            grid-template-rows: 70px 1fr;
+            height: 100vh;
+            gap: 0;
+            background: #212121;
+            overflow: hidden;
+        }
+
+        /* Sidebar Navigation */
+        .sidebar {
+            background: #2d2d2d;
+            border-right: 1px solid #404040;
+            display: flex;
+            flex-direction: column;
+            padding: 24px 16px;
+            gap: 8px;
+            height: 100vh;
+            overflow-y: auto;
+        }
+
+        .nav-item {
+            padding: 14px 16px;
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            color: #e5e5e5;
+            font-size: 15px;
+            font-weight: 500;
+            margin: 0 8px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            border: 1px solid transparent;
+        }
+
+        .nav-item:hover {
+            background: #404040;
+            color: #ffffff;
+            border-color: #555555;
+        }
+
+        .nav-item.active {
+            background: #8b5cf6;
+            color: #ffffff;
+            border-color: #8b5cf6;
+        }
+
+        .nav-item .icon {
+            font-size: 18px;
+            width: 20px;
+            text-align: center;
+        }
+
+        /* Main Content Area */
+        .main-content {
+            background: #212121;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        .toolbar {
+            height: 70px;
+            background: #2d2d2d;
+            border-bottom: 1px solid #404040;
+            display: flex;
+            align-items: center;
+            padding: 0 24px;
+            gap: 16px;
+        }
+
+        .btn {
+            padding: 10px 20px;
+            border: 1px solid #404040;
+            background: #2d2d2d;
+            color: #ffffff;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            font-size: 14px;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .btn:hover {
+            background: #404040;
+            border-color: #555555;
+        }
+
+        .btn.primary {
+            background: #8b5cf6;
+            border-color: #8b5cf6;
+        }
+
+        .btn.primary:hover {
+            background: #7c3aed;
+        }
+
+        .btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .file-info {
+            color: #b3b3b3;
+            font-size: 14px;
+            flex: 1;
+        }
+
+        /* Waveform Container */
+        .waveform-container {
+            height: 320px;
+            padding: 24px;
+            position: relative;
+            overflow: hidden;
+            background: #212121;
+            flex-shrink: 0;
+        }
+
+        .waveform-wrapper {
+            width: 100%;
+            height: 100%;
+            background: #2d2d2d;
+            border-radius: 12px;
+            position: relative;
+            border: 1px solid #404040;
+            overflow: hidden;
+        }
+
+        .waveform {
+            width: 100%;
+            height: 100%;
+            background: #2d2d2d;
+            position: relative;
+            cursor: crosshair;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 200px;
+        }
+
+        .waveform-placeholder {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100%;
+            width: 100%;
+            color: #666;
+            text-align: center;
+            position: relative;
+            min-height: 200px;
+        }
+
+        .waveform-placeholder .icon {
+            font-size: 48px;
+            margin-bottom: 20px;
+        }
+
+        .waveform-placeholder .text {
+            font-size: 18px;
+            margin-bottom: 10px;
+        }
+
+        .waveform-placeholder .hint {
+            font-size: 14px;
+            color: #444;
+        }
+
+        .waveform-placeholder .load-button {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            padding: 16px 32px;
+            background: #8b5cf6;
+            color: white;
+            border: none;
+            border-radius: 10px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            z-index: 10;
+        }
+
+        .waveform-placeholder .load-button:hover {
+            background: #7c3aed;
+            transform: translate(-50%, -50%) scale(1.05);
+        }
+
+        .waveform-placeholder .button-group {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            z-index: 10;
+        }
+
+        .waveform-placeholder .button-group .btn {
+            padding: 16px 32px;
+            border: none;
+            border-radius: 10px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+        }
+
+        .waveform-placeholder .button-group .btn:hover {
+            transform: scale(1.05);
+        }
+
+        .waveform-placeholder .button-group .btn.load-file {
+            background: #8b5cf6;
+            color: white;
+        }
+
+        .waveform-placeholder .button-group .btn.load-file:hover {
+            background: #7c3aed;
+        }
+
+        .waveform-placeholder .button-group .btn.record-mic {
+            background: #8b5cf6;
+            color: white;
+        }
+
+        .waveform-placeholder .button-group .btn.record-mic:hover {
+            background: #7c3aed;
+        }
+
+        .waveform-placeholder .button-group .btn.record-mic.recording {
+            background: #ef4444;
+            animation: pulse 1.5s ease-in-out infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+
+        .placeholder-waveform {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            opacity: 0.15;
+            background: 
+                linear-gradient(90deg, 
+                    transparent 0%, 
+                    #555555 1%, 
+                    #666666 2%, 
+                    #555555 3%, 
+                    transparent 4%,
+                    #666666 6%,
+                    #777777 7%,
+                    #555555 8%,
+                    transparent 9%,
+                    #555555 11%,
+                    #666666 12%,
+                    #777777 13%,
+                    #555555 14%,
+                    transparent 15%,
+                    #666666 17%,
+                    #777777 18%,
+                    #555555 19%,
+                    transparent 20%,
+                    #555555 22%,
+                    #666666 23%,
+                    #777777 24%,
+                    #555555 25%,
+                    transparent 26%,
+                    #666666 28%,
+                    #777777 29%,
+                    #555555 30%,
+                    transparent 31%,
+                    #555555 33%,
+                    #666666 34%,
+                    #777777 35%,
+                    #555555 36%,
+                    transparent 37%,
+                    #666666 39%,
+                    #777777 40%,
+                    #555555 41%,
+                    transparent 42%,
+                    #555555 44%,
+                    #666666 45%,
+                    #777777 46%,
+                    #555555 47%,
+                    transparent 48%,
+                    #666666 50%,
+                    #777777 51%,
+                    #555555 52%,
+                    transparent 53%,
+                    #555555 55%,
+                    #666666 56%,
+                    #777777 57%,
+                    #555555 58%,
+                    transparent 59%,
+                    #666666 61%,
+                    #777777 62%,
+                    #555555 63%,
+                    transparent 64%,
+                    #555555 66%,
+                    #666666 67%,
+                    #777777 68%,
+                    #555555 69%,
+                    transparent 70%,
+                    #666666 72%,
+                    #777777 73%,
+                    #555555 74%,
+                    transparent 75%,
+                    #555555 77%,
+                    #666666 78%,
+                    #777777 79%,
+                    #555555 80%,
+                    transparent 81%,
+                    #666666 83%,
+                    #777777 84%,
+                    #555555 85%,
+                    transparent 86%,
+                    #555555 88%,
+                    #666666 89%,
+                    #777777 90%,
+                    #555555 91%,
+                    transparent 92%,
+                    #666666 94%,
+                    #777777 95%,
+                    #555555 96%,
+                    transparent 97%,
+                    #555555 99%,
+                    transparent 100%
+                );
+            border-radius: 8px;
+        }
+
+        /* Time Ruler */
+        .time-ruler {
+            position: absolute;
+            top: -30px;
+            left: 0;
+            right: 0;
+            height: 20px;
+            background: #1a1a1a;
+            border-bottom: 1px solid #333;
+        }
+
+        .time-marker {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 1px;
+            background: #555;
+        }
+
+        .time-label {
+            position: absolute;
+            top: 2px;
+            left: 4px;
+            font-size: 12px;
+            color: #999;
+        }
+
+        /* Selection Overlay */
+        .selection-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            pointer-events: none;
+        }
+
+        .selection-box {
+            position: absolute;
+            background: rgba(0, 122, 204, 0.3);
+            border: 2px solid #007acc;
+            border-radius: 4px;
+            top: 0;
+            bottom: 0;
+            display: none;
+        }
+
+        .selection-handles {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 8px;
+            background: #007acc;
+            cursor: ew-resize;
+        }
+
+        .selection-handle-left {
+            left: -4px;
+        }
+
+        .selection-handle-right {
+            right: -4px;
+        }
+
+        /* Playhead */
+        .playhead {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 2px;
+            background: #ff6b35;
+            z-index: 10;
+            pointer-events: none;
+            box-shadow: 0 0 10px rgba(255, 107, 53, 0.5);
+        }
+
+        .playhead::before {
+            content: '';
+            position: absolute;
+            top: -8px;
+            left: -6px;
+            width: 14px;
+            height: 14px;
+            background: #ff6b35;
+            border-radius: 50%;
+            box-shadow: 0 0 15px rgba(255, 107, 53, 0.8);
+        }
+
+        .playhead::after {
+            content: '';
+            position: absolute;
+            top: -4px;
+            left: -2px;
+            width: 6px;
+            height: 6px;
+            background: #fff;
+            border-radius: 50%;
+        }
+
+        /* Region Selection (Repaint Mode Only) */
+        .region-selection {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            background: rgba(139, 92, 246, 0.2);
+            border: 2px solid #8b5cf6;
+            border-radius: 4px;
+            z-index: 5;
+            pointer-events: none;
+            display: none;
+            left: 0%;
+            width: 100%;
+        }
+
+        .region-selection.active {
+            display: block;
+        }
+
+        .region-handle {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 8px;
+            background: #8b5cf6;
+            cursor: ew-resize;
+            pointer-events: all;
+            border-radius: 2px;
+            z-index: 15;
+        }
+
+        .region-handle.left {
+            left: -4px;
+        }
+
+        .region-handle.right {
+            right: -4px;
+        }
+
+        .region-handle:hover {
+            background: #7c3aed;
+            width: 12px;
+        }
+
+        .region-handle.left:hover {
+            left: -6px;
+        }
+
+        .region-handle.right:hover {
+            right: -6px;
+        }
+
+        /* Bottom Panel */
+        .bottom-panel {
+            background: #2d2d2d;
+            border-top: 1px solid #404040;
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+            flex: 1;
+            min-height: 0;
+        }
+
+        .panel-section {
+            border-bottom: 1px solid #404040;
+        }
+
+        .panel-section:last-child {
+            border-bottom: none;
+        }
+
+        .section-header {
+            padding: 18px 24px;
+            background: #404040;
+            border-bottom: 1px solid #404040;
+            font-weight: 600;
+            color: #ffffff;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 16px;
+        }
+
+        .section-header .icon {
+            font-size: 16px;
+        }
+
+        .section-content {
+            padding: 24px;
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        .form-group label {
+            display: block;
+            margin-bottom: 10px;
+            color: #e5e5e5;
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        .form-group input,
+        .form-group textarea,
+        .form-group select {
+            width: 100%;
+            padding: 12px 16px;
+            background: #404040;
+            border: 1px solid #555555;
+            border-radius: 8px;
+            color: #ffffff;
+            font-size: 14px;
+            transition: all 0.2s ease;
+        }
+
+        .form-group input:focus,
+        .form-group textarea:focus,
+        .form-group select:focus {
+            outline: none;
+            border-color: #8b5cf6;
+            box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.2);
+        }
+
+        .form-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+        }
+
+        .range-slider {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .range-slider input[type="range"] {
+            flex: 1;
+        }
+
+        .range-value {
+            min-width: 40px;
+            text-align: center;
+            color: #007acc;
+            font-weight: bold;
+        }
+        
+        .param-info {
+            font-size: 11px;
+            color: #666;
+            margin-top: 4px;
+            font-style: italic;
+        }
+
+        /* Right Panel - Generations */
+        .right-panel {
+            background: #2d2d2d;
+            border-left: 1px solid #404040;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        .panel-header {
+            padding: 24px;
+            border-bottom: 1px solid #404040;
+            background: #404040;
+        }
+
+        .panel-title {
+            font-size: 20px;
+            font-weight: 600;
+            margin-bottom: 8px;
+            color: #ffffff;
+        }
+        
+        .panel-tabs {
+            display: flex;
+            gap: 4px;
+            margin-top: 12px;
+        }
+        
+        .tab-btn {
+            padding: 8px 16px;
+            background: #404040;
+            border: 1px solid #555555;
+            color: #e5e5e5;
+            border-radius: 6px;
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        
+        .tab-btn:hover {
+            background: #555555;
+            border-color: #666666;
+        }
+        
+        .tab-btn.active {
+            background: #8b5cf6;
+            border-color: #8b5cf6;
+            color: #ffffff;
+        }
+        
+        .tab-content {
+            display: none;
+            flex: 1;
+            overflow-y: auto;
+            min-height: 0;
+        }
+        
+        .tab-content.active {
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .recent-files-list {
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        
+        .recent-file-item {
+            padding: 12px;
+            background: #2d2d2d;
+            border: 1px solid #404040;
+            border-radius: 8px;
+            cursor: grab;
+            transition: all 0.2s ease;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        
+        .recent-file-item:hover {
+            background: #404040;
+            border-color: #555555;
+        }
+        
+        .recent-file-item:active {
+            cursor: grabbing;
+        }
+        
+        .recent-file-icon {
+            font-size: 20px;
+            color: #8b5cf6;
+        }
+        
+        .recent-file-info {
+            flex: 1;
+            min-width: 0;
+        }
+        
+        .recent-file-name {
+            font-weight: 500;
+            color: #ffffff;
+            font-size: 14px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        
+        .recent-file-details {
+            font-size: 12px;
+            color: #b3b3b3;
+            margin-top: 2px;
+        }
+        
+        .recent-file-actions {
+            opacity: 0;
+            transition: opacity 0.2s ease;
+            display: flex;
+            gap: 4px;
+        }
+        
+        .recent-file-item:hover .recent-file-actions {
+            opacity: 1;
+        }
+        
+        .delete-btn {
+            background: #ef4444;
+            border: none;
+            color: white;
+            width: 24px;
+            height: 24px;
+            border-radius: 4px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            transition: background 0.2s ease;
+        }
+        
+        .delete-btn:hover {
+            background: #dc2626;
+        }
+        
+        .generation-item {
+            position: relative;
+        }
+        
+        .generation-actions {
+            position: static;
+            margin-top: 12px;
+            padding-top: 12px;
+            border-top: 1px solid #333;
+            opacity: 1;
+            display: flex;
+            gap: 8px;
+            justify-content: flex-end;
+        }
+        
+        .generation-actions .delete-btn {
+            background: #ef4444;
+            border: none;
+            color: white;
+            width: 24px;
+            height: 24px;
+            border-radius: 4px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            transition: background 0.2s ease;
+        }
+        
+        .generation-actions .delete-btn:hover {
+            background: #dc2626;
+        }
+
+        .panel-subtitle {
+            color: #b3b3b3;
+            font-size: 14px;
+        }
+
+        .generations-list {
+            flex: 1;
+            overflow-y: auto;
+            padding: 20px;
+            transition: opacity 0.2s ease-in-out;
+            min-height: 0;
+        }
+
+        .generation-item {
+            background: #222;
+            border-radius: 8px;
+            padding: 15px;
+            margin-bottom: 15px;
+            border: 1px solid #333;
+            transition: all 0.2s ease;
+        }
+
+        .generation-item:hover {
+            border-color: #555;
+        }
+
+        .generation-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+
+        .generation-type {
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+
+        .generation-type.extend {
+            background: #007acc;
+            color: #fff;
+        }
+
+        .generation-type.repaint {
+            background: #ff6b35;
+            color: #fff;
+        }
+
+        .generation-status {
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .generation-status.queued {
+            background: #ffa500;
+            color: #000;
+        }
+
+        .generation-status.processing {
+            background: #007acc;
+            color: #fff;
+        }
+
+        .generation-status.completed {
+            background: #28a745;
+            color: #fff;
+        }
+
+        .generation-status.failed {
+            background: #dc3545;
+            color: #fff;
+        }
+
+        .generation-details {
+            color: #999;
+            font-size: 14px;
+            margin-bottom: 10px;
+        }
+
+        .generation-parameters {
+            background: #1a1a1a;
+            border-radius: 6px;
+            padding: 10px;
+            margin-bottom: 10px;
+            border: 1px solid #333;
+        }
+
+        .param-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 6px;
+            font-size: 12px;
+        }
+
+        .param-row:last-child {
+            margin-bottom: 0;
+        }
+
+        .param-label {
+            color: #888;
+            font-weight: 500;
+        }
+
+        .param-value {
+            color: #ccc;
+            font-weight: 600;
+        }
+
+        .generation-actions {
+            display: flex;
+            gap: 10px;
+        }
+
+        .generation-actions .btn {
+            padding: 6px 12px;
+            font-size: 12px;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 4px;
+            background: #333;
+            border-radius: 2px;
+            overflow: hidden;
+            margin: 10px 0;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #007acc, #00aaff);
+            transition: width 0.3s ease;
+        }
+
+        .progress-section {
+            margin: 10px 0;
+        }
+
+        .progress-details {
+            margin-top: 8px;
+            font-size: 12px;
+            color: #888;
+        }
+
+        .progress-text {
+            font-weight: 500;
+            color: #ccc;
+            margin-bottom: 4px;
+        }
+
+        .progress-time {
+            color: #666;
+        }
+
+        .loading {
+            display: inline-block;
+            width: 16px;
+            height: 16px;
+            border: 2px solid #333;
+            border-top: 2px solid #007acc;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        .empty-state {
+            text-align: center;
+            color: #666;
+            padding: 40px 20px;
+        }
+
+        .empty-state .icon {
+            font-size: 48px;
+            margin-bottom: 20px;
+        }
+
+        .hidden {
+            display: none;
+        }
+
+        .file-input {
+            display: none;
+        }
+
+        /* Error/Success Messages */
+        .message {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            padding: 15px 20px;
+            border-radius: 8px;
+            color: #fff;
+            font-weight: 600;
+            z-index: 1000;
+            max-width: 400px;
+            word-wrap: break-word;
+        }
+
+        .message.error {
+            background: #dc3545;
+        }
+
+        .message.success {
+            background: #28a745;
+        }
+
+        .message.info {
+            background: #007acc;
+        }
+
+        /* Responsive */
+        @media (max-width: 1200px) {
+            .app-container {
+                grid-template-columns: 60px 1fr 300px;
+            }
+        }
+
+        @media (max-width: 768px) {
+            .app-container {
+                grid-template-columns: 1fr;
+                grid-template-rows: 60px 1fr 200px 200px;
+            }
+            
+            .sidebar {
+                display: none;
+            }
+            
+            .right-panel {
+                border-left: none;
+                border-top: 1px solid #333;
+            }
+        }
+        
+        /* Logs Styles */
+        .logs-container {
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+        }
+        .logs-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px;
+            border-bottom: 1px solid #333;
+            margin-bottom: 10px;
+        }
+        .logs-header h4 {
+            margin: 0;
+            color: #ccc;
+        }
+        .logs-display {
+            flex: 1;
+            overflow-y: auto;
+            padding: 10px;
+            background: #1a1a1a;
+            border-radius: 4px;
+            font-family: monospace;
+            font-size: 12px;
+            line-height: 1.4;
+        }
+        .log-entry {
+            margin-bottom: 4px;
+            color: #888;
+            word-wrap: break-word;
+        }
+        .log-entry.info {
+            color: #4CAF50;
+        }
+        .log-entry.error {
+            color: #f44336;
+        }
+        .log-entry.warning {
+            color: #ff9800;
+        }
+        .log-entry.debug {
+            color: #2196F3;
+        }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <!-- Sidebar Navigation -->
+        <div class="sidebar">
+            <div class="nav-item active" data-mode="extend">
+                <span class="icon">⤴</span>
+                <span>Extend</span>
+            </div>
+            <div class="nav-item" data-mode="repaint">
+                <span class="icon">✏</span>
+                <span>Repaint</span>
+            </div>
+        </div>
+
+        <!-- Main Content -->
+        <div class="main-content">
+            <div class="toolbar">
+                <button class="btn primary" id="loadFileBtn">
+                    📁 Load Audio
+                </button>
+                <input type="file" id="fileInput" class="file-input" accept="audio/*">
+                <div class="file-info" id="fileInfo">
+                    No file loaded
+                </div>
+                <div style="flex: 1;"></div>
+                <button class="btn primary" id="generateBtn" disabled>
+                    🎵 Generate
+                </button>
+                <button class="btn" id="playBtn" disabled>
+                    ▶ Play
+                </button>
+                <button class="btn" id="stopBtn" disabled>
+                    ⏹ Stop
+                </button>
+            </div>
+
+            <div class="waveform-container">
+                <div class="waveform-wrapper">
+                    <div class="time-ruler" id="timeRuler"></div>
+                    <div class="waveform" id="waveform">
+                        <div class="region-selection" id="regionSelection">
+                            <div class="region-handle left" id="regionHandleLeft"></div>
+                            <div class="region-handle right" id="regionHandleRight"></div>
+                        </div>
+                        <div class="waveform-placeholder">
+                            <div class="placeholder-waveform"></div>
+                            <div class="button-group">
+                                <button class="btn load-file" onclick="document.getElementById('fileInput').click()">
+                                    📁 Drag or pick audio
+                                </button>
+                                <button class="btn record-mic" id="recordMicBtn" onclick="toggleRecording()">
+                                    🎤 Record from microphone
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="selection-overlay" id="selectionOverlay">
+                        <div class="selection-box" id="selectionBox">
+                            <div class="selection-handles selection-handle-left"></div>
+                            <div class="selection-handles selection-handle-right"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="bottom-panel">
+                <!-- Prompt Section -->
+                <div class="panel-section">
+                    <div class="section-header">
+                        <span class="icon">🎵</span>
+                        <span>Prompt</span>
+                    </div>
+                    <div class="section-content">
+                        <div class="form-group">
+                            <label for="musicPrompt">Music Description</label>
+                            <textarea id="musicPrompt" rows="3" placeholder="Describe the music style you want...">happy upbeat electronic dance music</textarea>
+                        </div>
+                        <div class="form-group" id="extendSettings">
+                            <label for="targetDuration">Target Duration (seconds)</label>
+                            <input type="number" id="targetDuration" value="30" min="5" max="120">
+                        </div>
+                        <div class="form-group">
+                            <label for="repaintStrength">Strength</label>
+                            <div class="range-slider">
+                                <input type="range" id="repaintStrength" min="0" max="1" value="0.8" step="0.05">
+                                <span class="range-value" id="repaintValue">0.8</span>
+                            </div>
+                            <div class="param-info">Control over generation strength. For extend: tail variation. For repaint: change intensity. 0.0 = minimal changes, 1.0 = complete replacement.</div>
+                        </div>
+                        <div class="form-group" id="repaintSettings" style="display: none;">
+                            <div class="form-row">
+                                <div>
+                                    <label for="repaintStart">Start Time (s)</label>
+                                    <input type="number" id="repaintStart" value="10" min="0" step="0.1">
+                                </div>
+                                <div>
+                                    <label for="repaintEnd">End Time (s)</label>
+                                    <input type="number" id="repaintEnd" value="20" min="0" step="0.1">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Lyrics Section -->
+                <div class="panel-section">
+                    <div class="section-header">
+                        <span class="icon">📝</span>
+                        <span>Lyrics</span>
+                    </div>
+                    <div class="section-content">
+                        <div class="form-group">
+                            <label for="lyrics">Lyrics (Optional)</label>
+                            <textarea id="lyrics" rows="8" placeholder="Add lyrics with structure tags...&#10;&#10;Example:&#10;[verse]&#10;This is a verse&#10;&#10;[chorus]&#10;This is the chorus&#10;&#10;[bridge]&#10;This is a bridge"></textarea>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Advanced Section -->
+                <div class="panel-section">
+                    <div class="section-header">
+                        <span class="icon">⚙️</span>
+                        <span>Advanced</span>
+                    </div>
+                    <div class="section-content">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="qualitySteps">Quality Steps: <span id="stepsValue">60</span></label>
+                                <div class="range-slider">
+                                    <input type="range" id="qualitySteps" min="10" max="200" value="60" step="5">
+                                    <div class="range-labels">
+                                        <span>10</span>
+                                        <span>200</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="scheduler">Scheduler</label>
+                                <select id="scheduler">
+                                    <option value="euler" selected>Euler (Fast)</option>
+                                    <option value="heun">Heun (Balanced)</option>
+                                    <option value="pingpong">PingPong (Slow)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="guidanceScale">Guidance Scale</label>
+                            <div class="range-slider">
+                                <input type="range" id="guidanceScale" min="5" max="20" value="12" step="0.5">
+                                <span class="range-value" id="guidanceValue">12</span>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="guidanceScaleText">Text Guidance Scale</label>
+                            <div class="range-slider">
+                                <input type="range" id="guidanceScaleText" min="0" max="10" value="0" step="0.1">
+                                <span class="range-value" id="guidanceTextValue">0</span>
+                            </div>
+                            <div class="param-info">Guidance scale for text condition. Set to 5.0 for text-focused generation.</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="guidanceScaleLyric">Lyrics Guidance Scale</label>
+                            <div class="range-slider">
+                                <input type="range" id="guidanceScaleLyric" min="0" max="10" value="0" step="0.1">
+                                <span class="range-value" id="guidanceLyricValue">0</span>
+                            </div>
+                            <div class="param-info">Guidance scale for lyrics condition. Set to 1.5 for lyrics-focused generation.</div>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="outputFormat">Output Format</label>
+                                <select id="outputFormat">
+                                    <option value="wav">WAV</option>
+                                    <option value="mp3" selected>MP3</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="sampleRate">Sample Rate</label>
+                                <select id="sampleRate">
+                                    <option value="44100" selected>44.1 kHz</option>
+                                    <option value="48000">48 kHz</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Right Panel - Workspace -->
+        <div class="right-panel">
+            <div class="panel-header">
+                <div class="panel-title">Workspace</div>
+                <div class="panel-tabs">
+                    <button class="tab-btn active" data-tab="generations">Generations</button>
+                    <button class="tab-btn" data-tab="recent">Recent Files</button>
+                    <button class="tab-btn" data-tab="logs">Logs</button>
+                </div>
+            </div>
+            
+            <!-- Generations Tab -->
+            <div class="tab-content active" id="generationsTab">
+                <div class="generations-list" id="generationsList">
+                    <div class="empty-state">
+                        <div class="icon">🎵</div>
+                        <div>No generations yet</div>
+                        <div style="font-size: 12px; margin-top: 10px; color: #444;">
+                            Load an audio file and start generating!
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Recent Files Tab -->
+            <div class="tab-content" id="recentTab">
+                <div class="recent-files-list" id="recentFilesList">
+                    <div class="empty-state">
+                        <div class="icon">📁</div>
+                        <div>No recent files</div>
+                        <div style="font-size: 12px; margin-top: 10px; color: #444;">
+                            Files you've used will appear here
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Logs Tab -->
+            <div class="tab-content" id="logsTab">
+                <div class="logs-container">
+                    <div class="logs-header">
+                        <h4>System Logs</h4>
+                        <button class="btn small" id="refreshLogsBtn">🔄 Refresh</button>
+                    </div>
+                    <div class="logs-display" id="logsDisplay">
+                        <div class="log-entry">Loading logs...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = 'https://3qzoo9fs8qxjmb-8000.proxy.runpod.net';
+        
+        // State
+        let selectedFile = null;
+        let audioElement = null;
+        let audioBuffer = null;
+        let isPlaying = false;
+        let currentMode = 'extend';
+        let refreshInterval = null;
+        let recentFiles = JSON.parse(localStorage.getItem('recentFiles') || '[]');
+        let deletedGenerations = JSON.parse(localStorage.getItem('deletedGenerations') || '[]');
+        console.log('Loaded recent files from localStorage:', recentFiles.length, recentFiles);
+        console.log('Loaded deleted generations from localStorage:', deletedGenerations.length, deletedGenerations);
+        let playheadPosition = 0;
+        let playheadElement = null;
+        let animationFrame = null;
+        let mediaRecorder = null;
+        let recordedChunks = [];
+        let isRecording = false;
+        let audioContext = null;
+        let analyser = null;
+        let microphone = null;
+        let animationId = null;
+
+        // DOM elements
+        const fileInput = document.getElementById('fileInput');
+        const loadFileBtn = document.getElementById('loadFileBtn');
+        const fileInfo = document.getElementById('fileInfo');
+        const waveform = document.getElementById('waveform');
+        const timeRuler = document.getElementById('timeRuler');
+        const selectionBox = document.getElementById('selectionBox');
+        const playBtn = document.getElementById('playBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const generateBtn = document.getElementById('generateBtn');
+        const extendSettings = document.getElementById('extendSettings');
+        const repaintSettings = document.getElementById('repaintSettings');
+        const generationsList = document.getElementById('generationsList');
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', function() {
+            console.log('DOM loaded, initializing...');
+            setupEventListeners();
+            setupTabs();
+            generateWaveformFromAudio(); // Show placeholder initially
+            loadGenerations();
+            loadRecentFiles();
+            startAutoRefresh();
+            
+            // Add refresh button event listener
+            const refreshLogsBtn = document.getElementById('refreshLogsBtn');
+            if (refreshLogsBtn) {
+                refreshLogsBtn.addEventListener('click', loadLogs);
+            }
+            
+            // Set default mode to repaint and ensure region selection is ready
+            // Only if we have the necessary elements
+            if (document.getElementById('regionSelection')) {
+                selectMode('repaint');
+            }
+            
+            console.log('Initialization complete');
+        });
+
+        function setupEventListeners() {
+            // File loading
+            loadFileBtn.addEventListener('click', () => fileInput.click());
+            fileInput.addEventListener('change', handleFileSelect);
+            waveform.addEventListener('dragover', handleDragOver);
+            waveform.addEventListener('dragleave', handleDragLeave);
+            waveform.addEventListener('drop', handleDrop);
+
+            // Mode selection
+            document.querySelectorAll('.nav-item').forEach(item => {
+                item.addEventListener('click', () => selectMode(item.dataset.mode));
+            });
+
+            // Range sliders
+            document.getElementById('repaintStrength').addEventListener('input', function() {
+                document.getElementById('repaintValue').textContent = this.value;
+            });
+
+            document.getElementById('guidanceScale').addEventListener('input', function() {
+                document.getElementById('guidanceValue').textContent = this.value;
+            });
+
+            document.getElementById('guidanceScaleText').addEventListener('input', function() {
+                document.getElementById('guidanceTextValue').textContent = this.value;
+            });
+
+            document.getElementById('guidanceScaleLyric').addEventListener('input', function() {
+                document.getElementById('guidanceLyricValue').textContent = this.value;
+            });
+
+            // Quality steps slider
+            document.getElementById('qualitySteps').addEventListener('input', function() {
+                document.getElementById('stepsValue').textContent = this.value;
+            });
+
+            // Repaint region inputs
+            const repaintStartInput = document.getElementById('repaintStart');
+            const repaintEndInput = document.getElementById('repaintEnd');
+            
+            if (repaintStartInput) {
+                repaintStartInput.addEventListener('input', function() {
+                    console.log('Repaint start changed to:', this.value);
+                    updateRegionSelection();
+                });
+                repaintStartInput.addEventListener('change', function() {
+                    console.log('Repaint start changed to:', this.value);
+                    updateRegionSelection();
+                });
+            }
+            
+            if (repaintEndInput) {
+                repaintEndInput.addEventListener('input', function() {
+                    console.log('Repaint end changed to:', this.value);
+                    updateRegionSelection();
+                });
+                repaintEndInput.addEventListener('change', function() {
+                    console.log('Repaint end changed to:', this.value);
+                    updateRegionSelection();
+                });
+            }
+
+            // Waveform interaction - click to scrub
+            waveform.addEventListener('click', handleWaveformClick);
+
+            // Generate button
+            generateBtn.addEventListener('click', generateMusic);
+
+            // Play/Stop buttons
+            playBtn.addEventListener('click', togglePlayback);
+            stopBtn.addEventListener('click', stopPlayback);
+        }
+
+        function handleFileSelect(e) {
+            const file = e.target.files[0];
+            if (file) {
+                loadAudioFile(file);
+            }
+        }
+
+        function handleDragOver(e) {
+            e.preventDefault();
+            waveform.style.background = 'linear-gradient(90deg, #444 0%, #666 50%, #444 100%)';
+        }
+
+        function handleDragLeave(e) {
+            e.preventDefault();
+            waveform.style.background = '#0a0a0a';
+        }
+
+        function handleDrop(e) {
+            e.preventDefault();
+            waveform.style.background = '#0a0a0a';
+            
+            // Check if it's a recent file (filename)
+            const fileName = e.dataTransfer.getData('text/plain');
+            const fileInfo = recentFiles.find(f => f.name === fileName);
+            if (fileInfo) {
+                // It's a recent file - show message that user needs to select the file
+                showMessage(`Recent file "${fileName}" detected. Please use "Load Audio" to select this file from your system.`, 'info');
+            } else {
+                // Regular file drop
+                const files = e.dataTransfer.files;
+                if (files.length > 0) {
+                    loadAudioFile(files[0]);
+                }
+            }
+        }
+
+        async function loadAudioFile(file) {
+            if (!file.type.startsWith('audio/')) {
+                showMessage('Please select an audio file', 'error');
+                return;
+            }
+
+            selectedFile = file;
+            fileInfo.textContent = `${file.name} (${formatFileSize(file.size)})`;
+            
+            // Create HTML5 Audio element
+            audioElement = new Audio();
+            audioElement.preload = 'auto';
+            
+            // Create object URL for the file
+            const audioURL = URL.createObjectURL(file);
+            audioElement.src = audioURL;
+            
+            audioElement.addEventListener('loadedmetadata', async () => {
+                audioBuffer = { duration: audioElement.duration };
+                console.log('Audio loaded:', audioElement.duration, 'seconds');
+                
+                // Reset playhead position
+                playheadPosition = 0;
+                
+                // Generate actual waveform visualization
+                await generateWaveformFromAudio();
+                
+                // Update repaint region inputs with audio duration
+                document.getElementById('repaintStart').value = '0.0';
+                document.getElementById('repaintEnd').value = audioElement.duration.toFixed(1);
+                
+                // Update region selection if in repaint mode
+                if (currentMode === 'repaint') {
+                    const regionSelection = document.getElementById('regionSelection');
+                    if (regionSelection) {
+                        regionSelection.classList.add('active');
+                        updateRegionSelection();
+                    }
+                }
+                
+                // Update UI
+                playBtn.disabled = false;
+                stopBtn.disabled = false;
+                generateBtn.disabled = false;
+                
+                showMessage('Audio file loaded successfully', 'success');
+                
+                // Add to recent files
+                console.log('Adding file to recent files:', file.name);
+                addToRecentFiles(file);
+            });
+            
+            audioElement.addEventListener('error', (e) => {
+                console.error('Error loading audio:', e);
+                showMessage('Error loading audio file', 'error');
+            });
+            
+            audioElement.addEventListener('ended', () => {
+                isPlaying = false;
+                playBtn.innerHTML = '▶ Play';
+                playBtn.disabled = false;
+                stopBtn.disabled = true;
+                
+                // Reset playhead to beginning
+                playheadPosition = 0;
+                if (playheadElement) {
+                    playheadElement.style.left = '0px';
+                }
+                
+                console.log('Audio playback ended');
+            });
+            
+            audioElement.addEventListener('timeupdate', () => {
+                if (isPlaying && audioElement.duration > 0) {
+                    playheadPosition = audioElement.currentTime / audioElement.duration;
+                    if (playheadElement) {
+                        playheadElement.style.left = `${playheadPosition * 100}%`;
+                    }
+                }
+            });
+        }
+        
+        async function generateWaveformFromAudio() {
+            console.log('generateWaveformFromAudio called, audioElement:', !!audioElement);
+            if (!audioElement) {
+                // Show placeholder
+                const waveform = document.getElementById('waveform');
+                if (waveform) {
+                    waveform.innerHTML = `
+                        <div class="waveform-placeholder" id="waveformPlaceholder">
+                            <div class="placeholder-waveform"></div>
+                            <div class="button-group">
+                                <button class="btn load-file" onclick="document.getElementById('fileInput').click()">
+                                    📁 Load File
+                                </button>
+                                <button class="btn record-mic" onclick="startRecording()">
+                                    🎤 Record
+                                </button>
+                            </div>
+                        </div>
+                    `;
+                }
+                return;
+            }
+
+            const waveform = document.getElementById('waveform');
+            if (!waveform) return;
+
+            // Create canvas for waveform
+            const canvas = document.createElement('canvas');
+            canvas.width = waveform.offsetWidth;
+            canvas.height = waveform.offsetHeight;
+            canvas.style.width = '100%';
+            canvas.style.height = '100%';
+            canvas.style.position = 'relative';
+            canvas.style.zIndex = '1';
+
+            const ctx = canvas.getContext('2d');
+            const width = canvas.width;
+            const height = canvas.height;
+
+            // Clear canvas
+            ctx.clearRect(0, 0, width, height);
+
+            try {
+                // Decode the audio file to get raw audio data
+                const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                const arrayBuffer = await fetch(audioElement.src).then(response => response.arrayBuffer());
+                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+                
+                console.log('Audio decoded successfully:', audioBuffer);
+                
+                // Get the first channel (mono)
+                const channelData = audioBuffer.getChannelData(0);
+                const sampleRate = audioBuffer.sampleRate;
+                const duration = audioBuffer.duration;
+                
+                // Create waveform bars
+                const barCount = Math.min(200, width / 4);
+                const barWidth = width / barCount;
+                const samplesPerBar = Math.floor(channelData.length / barCount);
+                
+                for (let i = 0; i < barCount; i++) {
+                    // Calculate RMS for this bar
+                    let sum = 0;
+                    let count = 0;
+                    const startSample = i * samplesPerBar;
+                    const endSample = Math.min(startSample + samplesPerBar, channelData.length);
+                    
+                    for (let j = startSample; j < endSample; j++) {
+                        sum += channelData[j] * channelData[j];
+                        count++;
+                    }
+                    
+                    const rms = count > 0 ? Math.sqrt(sum / count) : 0;
+                    const barHeight = Math.max(height * 0.02, rms * height * 0.8);
+                    
+                    const x = i * barWidth;
+                    const y = (height - barHeight) / 2;
+
+                    // Create gradient based on amplitude
+                    const gradient = ctx.createLinearGradient(0, y, 0, y + barHeight);
+                    if (rms > 0.5) {
+                        gradient.addColorStop(0, '#8b5cf6');
+                        gradient.addColorStop(0.5, '#7c3aed');
+                        gradient.addColorStop(1, '#6d28d9');
+                    } else if (rms > 0.2) {
+                        gradient.addColorStop(0, '#7c3aed');
+                        gradient.addColorStop(0.5, '#6d28d9');
+                        gradient.addColorStop(1, '#5b21b6');
+                    } else {
+                        gradient.addColorStop(0, '#0a6b5a');
+                        gradient.addColorStop(0.5, '#075a4a');
+                        gradient.addColorStop(1, '#054a3a');
+                    }
+
+                    ctx.fillStyle = gradient;
+                    ctx.fillRect(x, y, barWidth - 1, barHeight);
+                }
+                
+                console.log('Real waveform generated from audio data');
+                
+            } catch (error) {
+                console.error('Error decoding audio:', error);
+                
+                // Fallback to a more realistic synthetic waveform
+                const barCount = Math.min(200, width / 4);
+                const barWidth = width / barCount;
+                const duration = audioElement.duration;
+                
+                for (let i = 0; i < barCount; i++) {
+                    const position = i / barCount;
+                    
+                    // Create more realistic variation
+                    const lowFreq = Math.sin(position * Math.PI * 4) * 0.3;
+                    const midFreq = Math.sin(position * Math.PI * 12) * 0.2;
+                    const highFreq = Math.sin(position * Math.PI * 24) * 0.1;
+                    const randomNoise = (Math.random() - 0.5) * 0.2;
+                    
+                    const envelope = Math.sin(position * Math.PI) * 0.8 + 0.2;
+                    const amplitude = Math.abs(lowFreq + midFreq + highFreq + randomNoise) * envelope;
+                    
+                    const barHeight = Math.max(height * 0.02, amplitude * height * 0.6);
+                    
+                    const x = i * barWidth;
+                    const y = (height - barHeight) / 2;
+
+                    const gradient = ctx.createLinearGradient(0, y, 0, y + barHeight);
+                    if (amplitude > 0.6) {
+                        gradient.addColorStop(0, '#8b5cf6');
+                        gradient.addColorStop(0.5, '#7c3aed');
+                        gradient.addColorStop(1, '#6d28d9');
+                    } else if (amplitude > 0.3) {
+                        gradient.addColorStop(0, '#7c3aed');
+                        gradient.addColorStop(0.5, '#6d28d9');
+                        gradient.addColorStop(1, '#5b21b6');
+                    } else {
+                        gradient.addColorStop(0, '#0a6b5a');
+                        gradient.addColorStop(0.5, '#075a4a');
+                        gradient.addColorStop(1, '#054a3a');
+                    }
+
+                    ctx.fillStyle = gradient;
+                    ctx.fillRect(x, y, barWidth - 1, barHeight);
+                }
+                
+                console.log('Fallback synthetic waveform generated');
+            }
+            
+            // Add center line for reference
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(0, height / 2);
+            ctx.lineTo(width, height / 2);
+            ctx.stroke();
+
+            // Clear existing content and add canvas
+            waveform.innerHTML = '';
+            waveform.appendChild(canvas);
+
+            // Add playhead element
+            const playhead = document.createElement('div');
+            playhead.id = 'playhead';
+            playhead.style.position = 'absolute';
+            playhead.style.top = '0';
+            playhead.style.left = '0px';
+            playhead.style.width = '2px';
+            playhead.style.height = '100%';
+            playhead.style.background = '#ffffff';
+            playhead.style.zIndex = '10';
+            playhead.style.pointerEvents = 'none';
+            playhead.style.boxShadow = '0 0 4px rgba(255, 255, 255, 0.8)';
+            
+            waveform.appendChild(playhead);
+            playheadElement = playhead;
+
+            // Add region selection overlay
+            const regionSelection = document.createElement('div');
+            regionSelection.id = 'regionSelection';
+            regionSelection.className = 'region-selection';
+            regionSelection.innerHTML = `
+                <div class="region-handle left" id="regionHandleLeft"></div>
+                <div class="region-handle right" id="regionHandleRight"></div>
+            `;
+            waveform.appendChild(regionSelection);
+
+            // Setup region handles after creating them
+            setupRegionHandles();
+
+            console.log('Waveform generated with playhead and region selection');
+        }
+
+        function generateWaveform() {
+            console.log('generateWaveform called, audioBuffer:', audioBuffer);
+            if (!audioBuffer) {
+                // Show placeholder
+                console.log('No audio buffer, showing placeholder');
+                waveform.innerHTML = `
+                    <div class="waveform-placeholder">
+                        <div class="placeholder-waveform"></div>
+                        <div class="button-group">
+                            <button class="btn load-file" onclick="document.getElementById('fileInput').click()">
+                                📁 Drag or pick audio
+                            </button>
+                            <button class="btn record-mic" id="recordMicBtn" onclick="toggleRecording()">
+                                🎤 Record from microphone
+                            </button>
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            const duration = audioBuffer.duration;
+            const sampleRate = audioBuffer.sampleRate;
+            const samples = audioBuffer.getChannelData(0);
+            
+            // Clear previous content
+            waveform.innerHTML = '';
+            
+            // Generate time ruler
+            generateTimeRuler(duration);
+            
+            // Create canvas for waveform
+            const canvas = document.createElement('canvas');
+            canvas.width = waveform.offsetWidth;
+            canvas.height = waveform.offsetHeight;
+            canvas.style.position = 'absolute';
+            canvas.style.top = '0';
+            canvas.style.left = '0';
+            canvas.style.width = '100%';
+            canvas.style.height = '100%';
+            
+            const ctx = canvas.getContext('2d');
+            
+            // Calculate samples per pixel
+            const samplesPerPixel = samples.length / canvas.width;
+            
+            // Create gradient for waveform
+            const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            gradient.addColorStop(0, '#007acc');
+            gradient.addColorStop(0.5, '#00aaff');
+            gradient.addColorStop(1, '#007acc');
+            
+            // Draw waveform with bars
+            const centerY = canvas.height / 2;
+            const amplitude = canvas.height * 0.35;
+            const barWidth = Math.max(1, canvas.width / 1000); // Adaptive bar width
+            
+            ctx.fillStyle = gradient;
+            
+            for (let x = 0; x < canvas.width; x += barWidth) {
+                const start = Math.floor(x * samplesPerPixel);
+                const end = Math.floor((x + barWidth) * samplesPerPixel);
+                
+                // Calculate RMS for this bar
+                let sum = 0;
+                let count = 0;
+                for (let i = start; i < end && i < samples.length; i++) {
+                    sum += samples[i] * samples[i];
+                    count++;
+                }
+                
+                const rms = count > 0 ? Math.sqrt(sum / count) : 0;
+                const barHeight = rms * amplitude * 2;
+                
+                // Draw bar
+                const barX = x;
+                const barY = centerY - barHeight / 2;
+                ctx.fillRect(barX, barY, barWidth, barHeight);
+                
+                // Add subtle highlight
+                if (barHeight > 2) {
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                    ctx.fillRect(barX, barY, barWidth, 1);
+                    ctx.fillStyle = gradient;
+                }
+            }
+            
+            // Add center line
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(0, centerY);
+            ctx.lineTo(canvas.width, centerY);
+            ctx.stroke();
+            
+            // Add playhead
+            playheadElement = document.createElement('div');
+            playheadElement.className = 'playhead';
+            playheadElement.style.left = '0px';
+            waveform.appendChild(playheadElement);
+            
+            waveform.appendChild(canvas);
+            
+            // Add click to scrub functionality
+            canvas.addEventListener('click', handleWaveformClick);
+        }
+
+        function generateTimeRuler(duration) {
+            timeRuler.innerHTML = '';
+            
+            // Calculate appropriate interval based on duration
+            let interval;
+            if (duration <= 10) {
+                interval = 1;
+            } else if (duration <= 60) {
+                interval = 5;
+            } else if (duration <= 300) {
+                interval = 30;
+            } else {
+                interval = 60;
+            }
+            
+            for (let time = 0; time <= duration; time += interval) {
+                const marker = document.createElement('div');
+                marker.className = 'time-marker';
+                marker.style.left = `${(time / duration) * 100}%`;
+                
+                const label = document.createElement('div');
+                label.className = 'time-label';
+                label.textContent = formatTime(time);
+                label.style.left = `${(time / duration) * 100}%`;
+                
+                timeRuler.appendChild(marker);
+                timeRuler.appendChild(label);
+            }
+        }
+
+        function selectMode(mode) {
+            currentMode = mode;
+            document.querySelectorAll('.nav-item').forEach(item => {
+                item.classList.toggle('active', item.dataset.mode === mode);
+            });
+            
+            // Update settings visibility
+            extendSettings.style.display = mode === 'extend' ? 'block' : 'none';
+            repaintSettings.style.display = mode === 'repaint' ? 'block' : 'none';
+            
+            // Update cursor
+            waveform.style.cursor = mode === 'repaint' ? 'crosshair' : 'pointer';
+            
+            // Show/hide region selection
+            const regionSelection = document.getElementById('regionSelection');
+            if (regionSelection) {
+                if (mode === 'repaint' && audioBuffer) {
+                    regionSelection.classList.add('active');
+                    // Force update the region selection
+                    setTimeout(() => {
+                        updateRegionSelection();
+                    }, 10);
+                } else {
+                    regionSelection.classList.remove('active');
+                }
+            }
+        }
+
+
+
+        function handleWaveformClick(e) {
+            if (!audioElement || !playheadElement) return;
+            
+            const rect = e.currentTarget.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const percentage = Math.max(0, Math.min(1, x / rect.width));
+            
+            // Calculate the time offset for the clicked position
+            const clickedTime = percentage * audioElement.duration;
+            
+            console.log('Waveform clicked - seeking to:', clickedTime + 's');
+            
+            // Simple seek using HTML5 Audio's currentTime property
+            audioElement.currentTime = clickedTime;
+            
+            // Update playhead position
+            playheadPosition = percentage;
+            playheadElement.style.left = `${percentage * 100}%`;
+        }
+
+        // Region Selection Functions
+        function updateRegionSelection() {
+            if (!audioBuffer) return;
+            
+            const repaintStartInput = document.getElementById('repaintStart');
+            const repaintEndInput = document.getElementById('repaintEnd');
+            
+            if (!repaintStartInput || !repaintEndInput) return;
+            
+            const repaintStart = parseFloat(repaintStartInput.value) || 0;
+            const repaintEnd = parseFloat(repaintEndInput.value) || audioBuffer.duration;
+            
+            const duration = audioBuffer.duration;
+            const startPercent = Math.max(0, (repaintStart / duration) * 100);
+            const endPercent = Math.min(100, (repaintEnd / duration) * 100);
+            const widthPercent = Math.max(0, endPercent - startPercent);
+            
+            const regionSelection = document.getElementById('regionSelection');
+            if (regionSelection) {
+                regionSelection.style.left = `${startPercent}%`;
+                regionSelection.style.width = `${widthPercent}%`;
+                console.log('Region updated:', { repaintStart, repaintEnd, startPercent, endPercent, widthPercent });
+            }
+        }
+
+        function setupRegionHandles() {
+            const regionHandleLeft = document.getElementById('regionHandleLeft');
+            const regionHandleRight = document.getElementById('regionHandleRight');
+            
+            if (!regionHandleLeft || !regionHandleRight) {
+                console.log('Region handles not found, skipping setup');
+                return;
+            }
+            
+            console.log('Setting up region handles');
+            
+            let isDragging = false;
+            let dragHandle = null;
+            
+            function startDrag(e, handle) {
+                e.preventDefault();
+                e.stopPropagation();
+                isDragging = true;
+                dragHandle = handle;
+                console.log('Started dragging handle:', handle);
+                document.addEventListener('mousemove', drag);
+                document.addEventListener('mouseup', endDrag);
+            }
+            
+            function drag(e) {
+                if (!isDragging || !audioBuffer) return;
+                
+                const rect = waveform.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const percentage = Math.max(0, Math.min(1, x / rect.width));
+                const time = percentage * audioBuffer.duration;
+                
+                console.log('Dragging:', { dragHandle, time, percentage });
+                
+                if (dragHandle === 'left') {
+                    const repaintEnd = parseFloat(document.getElementById('repaintEnd').value) || audioBuffer.duration;
+                    const newStart = Math.min(time, repaintEnd - 0.1); // Minimum 0.1s duration
+                    document.getElementById('repaintStart').value = newStart.toFixed(1);
+                } else if (dragHandle === 'right') {
+                    const repaintStart = parseFloat(document.getElementById('repaintStart').value) || 0;
+                    const newEnd = Math.max(time, repaintStart + 0.1); // Minimum 0.1s duration
+                    document.getElementById('repaintEnd').value = newEnd.toFixed(1);
+                }
+                
+                updateRegionSelection();
+            }
+            
+            function endDrag() {
+                console.log('Ended dragging handle:', dragHandle);
+                isDragging = false;
+                dragHandle = null;
+                document.removeEventListener('mousemove', drag);
+                document.removeEventListener('mouseup', endDrag);
+            }
+            
+            // Remove existing listeners to prevent duplicates
+            regionHandleLeft.replaceWith(regionHandleLeft.cloneNode(true));
+            regionHandleRight.replaceWith(regionHandleRight.cloneNode(true));
+            
+            // Get fresh references after cloning
+            const freshLeft = document.getElementById('regionHandleLeft');
+            const freshRight = document.getElementById('regionHandleRight');
+            
+            freshLeft.addEventListener('mousedown', (e) => startDrag(e, 'left'));
+            freshRight.addEventListener('mousedown', (e) => startDrag(e, 'right'));
+            
+            console.log('Region handles setup complete');
+        }
+        
+        function setupTabs() {
+            const tabButtons = document.querySelectorAll('.tab-btn');
+            const tabContents = document.querySelectorAll('.tab-content');
+            
+            tabButtons.forEach(button => {
+                button.addEventListener('click', () => {
+                    const targetTab = button.getAttribute('data-tab');
+                    
+                    // Remove active class from all buttons and contents
+                    tabButtons.forEach(btn => btn.classList.remove('active'));
+                    tabContents.forEach(content => content.classList.remove('active'));
+                    
+                    // Add active class to clicked button and corresponding content
+                    button.classList.add('active');
+                    document.getElementById(targetTab + 'Tab').classList.add('active');
+                    
+                    // Handle logs tab specifically
+                    if (targetTab === 'logs') {
+                        loadLogs();
+                        startLogRefresh();
+                    } else {
+                        stopLogRefresh();
+                    }
+                });
+            });
+        }
+        
+        function addToRecentFiles(file) {
+            console.log('addToRecentFiles called with:', file.name, file.size, file.type);
+            
+            // Store only metadata, not the actual file data
+            const fileInfo = {
+                name: file.name,
+                size: file.size,
+                type: file.type,
+                lastUsed: new Date().toISOString(),
+                // Don't store the actual file data to avoid quota issues
+                // The user will need to re-select the file from their system
+            };
+            
+            console.log('Created file info:', fileInfo);
+            
+            // Remove if already exists
+            recentFiles = recentFiles.filter(f => f.name !== file.name);
+            console.log('Recent files after filtering:', recentFiles.length);
+            
+            // Add to beginning
+            recentFiles.unshift(fileInfo);
+            console.log('Recent files after adding:', recentFiles.length);
+            
+            // Keep only last 10 files
+            recentFiles = recentFiles.slice(0, 10);
+            console.log('Recent files after limiting:', recentFiles.length);
+            
+            try {
+                // Save to localStorage
+                localStorage.setItem('recentFiles', JSON.stringify(recentFiles));
+                console.log('Saved to localStorage');
+            } catch (error) {
+                console.error('Failed to save to localStorage:', error);
+                showMessage('Failed to save recent files (storage quota exceeded)', 'error');
+                return;
+            }
+            
+            // Update UI
+            loadRecentFiles();
+            console.log('Updated UI');
+            
+            // Switch to Recent Files tab if it's not already active
+            const recentTab = document.querySelector('[data-tab="recent"]');
+            if (recentTab && !recentTab.classList.contains('active')) {
+                console.log('Switching to Recent Files tab');
+                recentTab.click();
+            }
+        }
+        
+        function deleteRecentFile(fileName) {
+            console.log('Deleting recent file:', fileName);
+            recentFiles = recentFiles.filter(f => f.name !== fileName);
+            localStorage.setItem('recentFiles', JSON.stringify(recentFiles));
+            loadRecentFiles();
+            showMessage(`Deleted ${fileName} from recent files`, 'info');
+        }
+        
+        function loadRecentFiles() {
+            console.log('loadRecentFiles called, recentFiles.length:', recentFiles.length);
+            const recentFilesList = document.getElementById('recentFilesList');
+            if (!recentFilesList) {
+                console.log('recentFilesList element not found');
+                return;
+            }
+            
+            if (recentFiles.length === 0) {
+                console.log('No recent files, showing empty state');
+                recentFilesList.innerHTML = `
+                    <div class="empty-state">
+                        <div class="icon">📁</div>
+                        <div>No recent files</div>
+                        <div style="font-size: 12px; margin-top: 10px; color: #444;">
+                            Files you've used will appear here
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+            
+            recentFilesList.innerHTML = recentFiles.map(file => `
+                <div class="recent-file-item" draggable="true" data-file-name="${file.name}">
+                    <div class="recent-file-icon">🎵</div>
+                    <div class="recent-file-info">
+                        <div class="recent-file-name">${file.name}</div>
+                        <div class="recent-file-details">${formatFileSize(file.size)} • ${new Date(file.lastUsed).toLocaleDateString()}</div>
+                    </div>
+                    <div class="recent-file-actions">
+                        <button class="delete-btn" onclick="deleteRecentFile('${file.name}')" title="Delete file">🗑️</button>
+                    </div>
+                </div>
+            `).join('');
+            
+            // Add drag event listeners
+            recentFilesList.querySelectorAll('.recent-file-item').forEach(item => {
+                item.addEventListener('dragstart', (e) => {
+                    const fileName = item.getAttribute('data-file-name');
+                    const fileInfo = recentFiles.find(f => f.name === fileName);
+                    if (fileInfo) {
+                        // Store just the filename for reference
+                        e.dataTransfer.setData('text/plain', fileName);
+                        e.dataTransfer.effectAllowed = 'copy';
+                    }
+                });
+            });
+        }
+
+        function togglePlayback() {
+            console.log('Toggle playback called:', {
+                hasAudioElement: !!audioElement,
+                isPlaying: isPlaying
+            });
+            
+            if (!audioElement) {
+                showMessage('No audio loaded', 'error');
+                return;
+            }
+
+            if (isPlaying) {
+                console.log('Pausing playback...');
+                audioElement.pause();
+                isPlaying = false;
+                playBtn.innerHTML = '▶ Play';
+                playBtn.disabled = false;
+                stopBtn.disabled = true;
+            } else {
+                console.log('Starting playback...');
+                audioElement.play();
+                isPlaying = true;
+                playBtn.innerHTML = '⏸ Pause';
+                playBtn.disabled = false;
+                stopBtn.disabled = false;
+            }
+        }
+
+        function startPlayback() {
+            if (!audioElement) return;
+            audioElement.play();
+            isPlaying = true;
+            playBtn.innerHTML = '⏸ Pause';
+            playBtn.disabled = false;
+            stopBtn.disabled = false;
+        }
+
+        function stopPlayback() {
+            if (!audioElement) return;
+            audioElement.pause();
+            audioElement.currentTime = 0;
+            isPlaying = false;
+            playBtn.innerHTML = '▶ Play';
+            playBtn.disabled = false;
+            stopBtn.disabled = true;
+            
+            // Reset playhead to beginning
+            playheadPosition = 0;
+            if (playheadElement) {
+                playheadElement.style.left = '0px';
+            }
+            
+            console.log('Playback stopped');
+        }
+
+
+        async function loadGenerations() {
+            try {
+                console.log('🔄 Loading generations... (UI Version: 2025-09-27-03:10)');
+                
+                // Add subtle loading indicator (only if we have existing cards)
+                const hasExistingCards = generationsList.children.length > 0 && 
+                    !generationsList.querySelector('.empty-state');
+                
+                if (hasExistingCards) {
+                    generationsList.style.opacity = '0.7';
+                }
+                
+                const response = await fetch(`${API_BASE}/tasks`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                
+                const data = await response.json();
+                console.log('📋 Loaded generations:', data.tasks);
+                console.log('📋 First task parameters:', data.tasks[0]?.parameters);
+                displayGenerations(data.tasks);
+                
+                // Restore full opacity
+                if (hasExistingCards) {
+                    generationsList.style.opacity = '1';
+                }
+                
+            } catch (error) {
+                console.error('Error loading generations:', error);
+                
+                // Restore full opacity on error
+                generationsList.style.opacity = '1';
+                
+                // Only show error if there are no existing cards, otherwise keep current cards
+                if (generationsList.children.length === 0 || 
+                    generationsList.querySelector('.empty-state')) {
+                    generationsList.innerHTML = '<div class="empty-state"><div class="icon">⚠</div><div>Error loading generations</div></div>';
+                }
+                // If cards exist, just log the error but don't clear them
+            }
+        }
+
+        function displayGenerations(tasks) {
+            // Filter out deleted generations and reverse order (most recent first)
+            const visibleTasks = tasks.filter(task => !deletedGenerations.includes(task.task_id)).reverse();
+            
+            if (visibleTasks.length === 0) {
+                generationsList.innerHTML = '<div class="empty-state"><div class="icon">🎵</div><div>No generations yet</div></div>';
+                return;
+            }
+
+            // Smart update: only re-render if the list has changed significantly
+            const currentTaskIds = Array.from(generationsList.querySelectorAll('.generation-item'))
+                .map(el => el.getAttribute('data-task-id'))
+                .filter(id => id);
+            
+            const newTaskIds = visibleTasks.map(task => task.task_id);
+            
+            // Check if we need a full re-render (new tasks added/removed)
+            const needsFullRerender = currentTaskIds.length !== newTaskIds.length ||
+                !currentTaskIds.every(id => newTaskIds.includes(id));
+            
+            if (needsFullRerender) {
+                // Full re-render for structural changes
+                generationsList.innerHTML = visibleTasks.map(task => {
+                let progressHtml = '';
+                if (task.status === 'processing' && task.progress) {
+                    const progress = task.progress;
+                    const percentage = Math.round(progress.percentage);
+                    const timeElapsed = formatTime(progress.time_elapsed);
+                    const eta = formatTime(progress.eta_seconds);
+                    
+                    progressHtml = `
+                        <div class="progress-section">
+                            <div class="progress-bar">
+                                <div class="progress-fill" style="width: ${percentage}%"></div>
+                            </div>
+                            <div class="progress-details">
+                                <div class="progress-text">${percentage}% complete - ${progress.steps_completed}/${progress.total_steps} steps</div>
+                                <div class="progress-time">Time elapsed: ${timeElapsed} | ETA: ${eta}</div>
+                            </div>
+                        </div>
+                    `;
+                } else if (task.status === 'processing') {
+                    progressHtml = '<div class="progress-bar"><div class="progress-fill" style="width: 0%"></div></div>';
+                }
+                
+                // Format parameters for display - compact format
+                let parametersHtml = '';
+                if (task.parameters) {
+                    const params = task.parameters;
+                    const promptText = task.prompt || 'None';
+                    const truncatedPrompt = promptText.length > 40 ? promptText.substring(0, 40) + '...' : promptText;
+                    
+                    parametersHtml = `
+                        <div class="generation-parameters">
+                            <div class="param-row">
+                                <span class="param-label">Prompt:</span>
+                                <span class="param-value" title="${promptText}">${truncatedPrompt}</span>
+                            </div>
+                            <div class="param-row">
+                                <span class="param-label">Steps:</span>
+                                <span class="param-value">${params.infer_steps}</span>
+                            </div>
+                            <div class="param-row">
+                                <span class="param-label">Guidance:</span>
+                                <span class="param-value">${params.guidance_scale}</span>
+                            </div>
+                            ${params.guidance_scale_text > 0 ? `
+                            <div class="param-row">
+                                <span class="param-label">Text Guidance:</span>
+                                <span class="param-value">${params.guidance_scale_text}</span>
+                            </div>
+                            ` : ''}
+                            ${params.guidance_scale_lyric > 0 ? `
+                            <div class="param-row">
+                                <span class="param-label">Lyrics Guidance:</span>
+                                <span class="param-value">${params.guidance_scale_lyric}</span>
+                            </div>
+                            ` : ''}
+                            <div class="param-row">
+                                <span class="param-label">Scheduler:</span>
+                                <span class="param-value">${params.scheduler_type}</span>
+                            </div>
+                            <div class="param-row">
+                                <span class="param-label">Format:</span>
+                                <span class="param-value">${params.output_format.toUpperCase()}</span>
+                            </div>
+                            ${task.task === 'repaint' && params.inpaint_start_time !== undefined ? `
+                            <div class="param-row">
+                                <span class="param-label">Repaint:</span>
+                                <span class="param-value">${params.inpaint_start_time}s - ${params.inpaint_end_time}s</span>
+                            </div>
+                            ` : ''}
+                            ${task.task === 'extend' ? `
+                            <div class="param-row">
+                                <span class="param-label">Target Length:</span>
+                                <span class="param-value">${params.target_total_seconds}s</span>
+                            </div>
+                            ` : ''}
+                            <div class="param-row">
+                                <span class="param-label">Strength:</span>
+                                <span class="param-value">${params.repaint_strength !== undefined ? params.repaint_strength : 'N/A'}</span>
+                            </div>
+                            <div class="param-row">
+                                <span class="param-label">Sample Rate:</span>
+                                <span class="param-value">${params.sample_rate}Hz</span>
+                            </div>
+                            ${params.seed ? `
+                            <div class="param-row">
+                                <span class="param-label">Seed:</span>
+                                <span class="param-value">${params.seed}</span>
+                            </div>
+                            ` : ''}
+                        </div>
+                    `;
+                }
+                
+                return `
+                    <div class="generation-item" data-task-id="${task.task_id}">
+                        <div class="generation-header">
+                            <div class="generation-type ${task.task || 'extend'}">${task.task || 'extend'}</div>
+                            <div class="generation-status ${task.status}">${task.status}</div>
+                        </div>
+                        <div class="generation-details">${task.message}</div>
+                        ${parametersHtml}
+                        ${progressHtml}
+                        <div class="generation-actions">
+                            ${task.download_url ? '<button class="btn primary" onclick="downloadGeneration(\'' + task.task_id + '\')">Download</button>' : ''}
+                            ${task.download_url ? '<button class="btn" onclick="previewGeneration(\'' + task.task_id + '\')">▶️ Play</button>' : ''}
+                            <button class="btn" onclick="refreshGenerations()">Refresh</button>
+                            <button class="delete-btn" onclick="deleteGeneration('${task.task_id}')" title="Delete generation">🗑️</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            } else {
+                // Incremental update: only update existing cards that have changed
+                visibleTasks.forEach(task => {
+                    const existingCard = generationsList.querySelector(`[data-task-id="${task.task_id}"]`);
+                    if (existingCard) {
+                        // Update only the parts that might change
+                        const statusElement = existingCard.querySelector('.generation-status');
+                        const detailsElement = existingCard.querySelector('.generation-details');
+                        const progressSection = existingCard.querySelector('.progress-section');
+                        
+                        if (statusElement && statusElement.textContent !== task.status) {
+                            statusElement.textContent = task.status;
+                            statusElement.className = `generation-status ${task.status}`;
+                        }
+                        
+                        if (detailsElement && detailsElement.textContent !== task.message) {
+                            detailsElement.textContent = task.message;
+                        }
+                        
+                        // Update progress if processing
+                        if (task.status === 'processing' && task.progress) {
+                            const progress = task.progress;
+                            const percentage = Math.round(progress.percentage);
+                            const timeElapsed = formatTime(progress.time_elapsed);
+                            const eta = formatTime(progress.eta_seconds);
+                            
+                            if (progressSection) {
+                                progressSection.innerHTML = `
+                                    <div class="progress-bar">
+                                        <div class="progress-fill" style="width: ${percentage}%"></div>
+                                    </div>
+                                    <div class="progress-details">
+                                        <div class="progress-text">${percentage}% complete - ${progress.steps_completed}/${progress.total_steps} steps</div>
+                                        <div class="progress-time">Time elapsed: ${timeElapsed} | ETA: ${eta}</div>
+                                    </div>
+                                `;
+                            }
+                        } else if (task.status === 'completed' && progressSection) {
+                            // Remove progress section when completed
+                            progressSection.remove();
+                        }
+                        
+                        // Update action buttons when status changes to completed
+                        if (task.status === 'completed' && task.download_url) {
+                            const actionsElement = existingCard.querySelector('.generation-actions');
+                            if (actionsElement && !actionsElement.querySelector('.btn.primary')) {
+                                actionsElement.innerHTML = `
+                                    <button class="btn primary" onclick="downloadGeneration('${task.task_id}')">Download</button>
+                                    <button class="btn" onclick="previewGeneration('${task.task_id}')">▶️ Play</button>
+                                    <button class="btn" onclick="refreshGenerations()">Refresh</button>
+                                    <button class="delete-btn" onclick="deleteGeneration('${task.task_id}')" title="Delete generation">🗑️</button>
+                                `;
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
+        function formatTime(seconds) {
+            if (seconds < 60) {
+                return `${seconds}s`;
+            } else if (seconds < 3600) {
+                const minutes = Math.floor(seconds / 60);
+                const remainingSeconds = seconds % 60;
+                return `${minutes}m ${remainingSeconds}s`;
+            } else {
+                const hours = Math.floor(seconds / 3600);
+                const minutes = Math.floor((seconds % 3600) / 60);
+                return `${hours}h ${minutes}m`;
+            }
+        }
+
+        function refreshGenerations() {
+            loadGenerations();
+        }
+        
+        async function deleteGeneration(taskId) {
+            // Show confirmation dialog
+            if (!confirm('Are you sure you want to delete this generation? This action cannot be undone.')) {
+                return;
+            }
+            
+            try {
+                const response = await fetch(`${API_BASE}/tasks/${taskId}`, {
+                    method: 'DELETE'
+                });
+                
+                if (response.ok) {
+                    showMessage('Generation deleted successfully', 'success');
+                    loadGenerations(); // Refresh the list
+                } else {
+                    const errorData = await response.json();
+                    throw new Error(errorData.detail || `Server error: ${response.status}`);
+                }
+                
+            } catch (error) {
+                console.error('Error deleting generation:', error);
+                showMessage(`Error deleting generation: ${error.message}`, 'error');
+            }
+        }
+
+        async function generateMusic() {
+            if (!selectedFile) {
+                showMessage('Please load an audio file first', 'error');
+                return;
+            }
+
+            const formData = new FormData();
+            
+            // Build request object
+            const request = {
+                task: currentMode,
+                prompt: document.getElementById('musicPrompt').value,
+                lyrics: document.getElementById('lyrics').value,
+                target_total_seconds: parseFloat(document.getElementById('targetDuration').value),
+                infer_steps: parseInt(document.getElementById('qualitySteps').value),
+                guidance_scale: parseFloat(document.getElementById('guidanceScale').value),
+                guidance_scale_text: parseFloat(document.getElementById('guidanceScaleText').value),
+                guidance_scale_lyric: parseFloat(document.getElementById('guidanceScaleLyric').value),
+                scheduler_type: document.getElementById('scheduler').value,
+                output_format: document.getElementById('outputFormat').value,
+                sample_rate: parseInt(document.getElementById('sampleRate').value)
+            };
+
+            // Add repaint parameters if needed
+            if (request.task === 'repaint') {
+                request.inpaint_start_time = parseFloat(document.getElementById('repaintStart').value);
+                request.inpaint_end_time = parseFloat(document.getElementById('repaintEnd').value);
+            }
+            
+            // Always add repaint strength (used by both extend and repaint)
+            request.repaint_strength = parseFloat(document.getElementById('repaintStrength').value);
+
+            formData.append('request', JSON.stringify(request));
+            formData.append('input_audio', selectedFile);
+
+            // Update UI
+            generateBtn.disabled = true;
+            generateBtn.innerHTML = '<span class="loading"></span> Generating...';
+
+            try {
+                const response = await fetch(`${API_BASE}/generate`, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const result = await response.json();
+
+                if (!response.ok) {
+                    let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
+                    if (result.detail) {
+                        if (Array.isArray(result.detail)) {
+                            errorMessage = result.detail.map(err => 
+                                `${err.loc ? err.loc.join('.') + ': ' : ''}${err.msg}`
+                            ).join('\n');
+                        } else {
+                            errorMessage = result.detail;
+                        }
+                    }
+                    throw new Error(errorMessage);
+                }
+
+                showMessage(`Generation started! Task ID: ${result.task_id}`, 'success');
+                
+                // Refresh generations list
+                loadGenerations();
+                
+            } catch (error) {
+                console.error('Error:', error);
+                showMessage(`Error: ${error.message}`, 'error');
+            } finally {
+                generateBtn.disabled = false;
+                generateBtn.innerHTML = '🎵 Generate';
+            }
+        }
+
+        async function downloadGeneration(taskId) {
+            try {
+                const response = await fetch(`${API_BASE}/download/${taskId}`);
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                
+                const blob = await response.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `generated_music_${taskId}.wav`;
+                document.body.appendChild(a);
+                a.click();
+                window.URL.revokeObjectURL(url);
+                document.body.removeChild(a);
+                
+                showMessage('Download started!', 'success');
+            } catch (error) {
+                console.error('Error downloading:', error);
+                showMessage(`Error downloading: ${error.message}`, 'error');
+            }
+        }
+
+        async function previewGeneration(taskId) {
+            try {
+                const response = await fetch(`${API_BASE}/preview/${taskId}`);
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                
+                const blob = await response.blob();
+                const url = window.URL.createObjectURL(blob);
+                
+                // Create audio element for preview
+                const audio = new Audio(url);
+                audio.controls = true;
+                audio.style.width = '100%';
+                audio.style.marginTop = '10px';
+                
+                // Create a modal or overlay to show the audio player
+                const modal = document.createElement('div');
+                modal.style.position = 'fixed';
+                modal.style.top = '0';
+                modal.style.left = '0';
+                modal.style.width = '100%';
+                modal.style.height = '100%';
+                modal.style.backgroundColor = 'rgba(0, 0, 0, 0.8)';
+                modal.style.display = 'flex';
+                modal.style.alignItems = 'center';
+                modal.style.justifyContent = 'center';
+                modal.style.zIndex = '10000';
+                
+                const playerContainer = document.createElement('div');
+                playerContainer.style.backgroundColor = '#2d2d2d';
+                playerContainer.style.padding = '20px';
+                playerContainer.style.borderRadius = '8px';
+                playerContainer.style.maxWidth = '500px';
+                playerContainer.style.width = '90%';
+                
+                const title = document.createElement('h3');
+                title.textContent = `Preview: ${taskId}`;
+                title.style.color = '#fff';
+                title.style.marginBottom = '15px';
+                
+                const closeBtn = document.createElement('button');
+                closeBtn.textContent = '✕ Close';
+                closeBtn.style.float = 'right';
+                closeBtn.style.background = 'none';
+                closeBtn.style.border = 'none';
+                closeBtn.style.color = '#888';
+                closeBtn.style.cursor = 'pointer';
+                closeBtn.style.fontSize = '16px';
+                
+                closeBtn.onclick = () => {
+                    document.body.removeChild(modal);
+                    window.URL.revokeObjectURL(url);
+                };
+                
+                playerContainer.appendChild(closeBtn);
+                playerContainer.appendChild(title);
+                playerContainer.appendChild(audio);
+                modal.appendChild(playerContainer);
+                document.body.appendChild(modal);
+                
+                showMessage('Audio preview opened!', 'success');
+            } catch (error) {
+                console.error('Error previewing:', error);
+                showMessage(`Error previewing: ${error.message}`, 'error');
+            }
+        }
+
+        function startAutoRefresh() {
+            refreshInterval = setInterval(loadGenerations, 2000);
+            
+            // Also update region selection periodically to ensure it stays in sync
+            setInterval(() => {
+                if (currentMode === 'repaint' && audioBuffer && document.getElementById('regionSelection')) {
+                    updateRegionSelection();
+                }
+            }, 1000);
+        }
+
+        function formatFileSize(bytes) {
+            if (bytes === 0) return '0 Bytes';
+            const k = 1024;
+            const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+        }
+
+        function formatTime(seconds) {
+            const mins = Math.floor(seconds / 60);
+            const secs = Math.floor(seconds % 60);
+            return `${mins}:${secs.toString().padStart(2, '0')}`;
+        }
+
+        function showMessage(message, type = 'info') {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${type}`;
+            messageDiv.textContent = message;
+            document.body.appendChild(messageDiv);
+            
+            setTimeout(() => {
+                messageDiv.remove();
+            }, 5000);
+        }
+
+        async function toggleRecording() {
+            if (isRecording) {
+                stopRecording();
+            } else {
+                await startRecording();
+            }
+        }
+
+        async function startRecording() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                
+                // Set up audio context for real-time visualization
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                analyser = audioContext.createAnalyser();
+                microphone = audioContext.createMediaStreamSource(stream);
+                
+                analyser.fftSize = 256;
+                analyser.smoothingTimeConstant = 0.8;
+                microphone.connect(analyser);
+                
+                // Start real-time waveform visualization
+                startWaveformVisualization();
+                
+                mediaRecorder = new MediaRecorder(stream);
+                recordedChunks = [];
+
+                mediaRecorder.ondataavailable = (event) => {
+                    if (event.data.size > 0) {
+                        recordedChunks.push(event.data);
+                    }
+                };
+
+                mediaRecorder.onstop = async () => {
+                    // Stop visualization
+                    stopWaveformVisualization();
+                    
+                    const blob = new Blob(recordedChunks, { type: 'audio/webm' });
+                    const file = new File([blob], 'recorded_audio.webm', { type: 'audio/webm' });
+                    
+                    try {
+                        await loadAudioFile(file);
+                        showMessage('Recording loaded successfully!', 'success');
+                    } catch (error) {
+                        console.error('Error loading recorded audio:', error);
+                        showMessage('Error loading recorded audio', 'error');
+                    }
+                    
+                    // Clean up audio context
+                    if (audioContext) {
+                        audioContext.close();
+                        audioContext = null;
+                    }
+                    
+                    // Stop all tracks to release microphone
+                    stream.getTracks().forEach(track => track.stop());
+                };
+
+                mediaRecorder.start();
+                isRecording = true;
+
+                // Update UI
+                const recordBtn = document.getElementById('recordMicBtn');
+                if (recordBtn) {
+                    recordBtn.textContent = '⏹ Stop recording';
+                    recordBtn.classList.add('recording');
+                }
+
+                showMessage('Recording started... Speak into your microphone', 'info');
+
+            } catch (error) {
+                console.error('Error accessing microphone:', error);
+                showMessage('Error accessing microphone. Please check permissions.', 'error');
+            }
+        }
+
+        function stopRecording() {
+            if (mediaRecorder && isRecording) {
+                mediaRecorder.stop();
+                isRecording = false;
+
+                // Update UI
+                const recordBtn = document.getElementById('recordMicBtn');
+                if (recordBtn) {
+                    recordBtn.textContent = '🎤 Record from microphone';
+                    recordBtn.classList.remove('recording');
+                }
+
+                showMessage('Recording stopped. Processing audio...', 'info');
+            }
+        }
+
+        function startWaveformVisualization() {
+            const canvas = document.querySelector('#waveform canvas');
+            if (!canvas || !analyser) return;
+
+            const ctx = canvas.getContext('2d');
+            const bufferLength = analyser.frequencyBinCount;
+            const dataArray = new Uint8Array(bufferLength);
+
+            function draw() {
+                if (!isRecording || !analyser) return;
+
+                animationId = requestAnimationFrame(draw);
+
+                analyser.getByteFrequencyData(dataArray);
+
+                // Clear canvas
+                ctx.fillStyle = '#212121';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                // Draw waveform bars
+                const barWidth = (canvas.width / bufferLength) * 2.5;
+                let barHeight;
+                let x = 0;
+
+                for (let i = 0; i < bufferLength; i++) {
+                    barHeight = (dataArray[i] / 255) * canvas.height * 0.8;
+
+                    // Create gradient for recording visualization
+                    const gradient = ctx.createLinearGradient(0, canvas.height, 0, canvas.height - barHeight);
+                    gradient.addColorStop(0, '#8b5cf6');
+                    gradient.addColorStop(1, '#ef4444');
+
+                    ctx.fillStyle = gradient;
+                    ctx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
+
+                    x += barWidth + 1;
+                }
+            }
+
+            draw();
+        }
+
+        function stopWaveformVisualization() {
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+                animationId = null;
+            }
+        }
+
+        // Cleanup
+        window.addEventListener('beforeunload', function() {
+            if (refreshInterval) {
+                clearInterval(refreshInterval);
+            }
+        });
+        
+        // Logs functionality
+        let logRefreshInterval = null;
+
+        async function loadLogs() {
+            try {
+                const response = await fetch(`${API_BASE}/logs`);
+                const data = await response.json();
+                displayLogs(data.logs);
+            } catch (error) {
+                console.error("Error loading logs:", error);
+                document.getElementById("logsDisplay").innerHTML = `<div class="log-entry error">Error loading logs: ${error.message}</div>`;
+            }
+        }
+
+        function displayLogs(logs) {
+            const logsDisplay = document.getElementById("logsDisplay");
+            if (!logs || logs.length === 0) {
+                logsDisplay.innerHTML = `<div class="log-entry">No logs available</div>`;
+                return;
+            }
+
+            const logsHtml = logs.map(log => {
+                const logClass = getLogClass(log);
+                return `<div class="log-entry ${logClass}">${escapeHtml(log.trim())}</div>`;
+            }).join("");
+
+            logsDisplay.innerHTML = logsHtml;
+            logsDisplay.scrollTop = logsDisplay.scrollHeight;
+        }
+
+        function getLogClass(log) {
+            if (log.includes("ERROR") || log.includes("Error")) return "error";
+            if (log.includes("WARNING") || log.includes("Warning")) return "warning";
+            if (log.includes("INFO") || log.includes("INFO:")) return "info";
+            if (log.includes("DEBUG") || log.includes("Debug")) return "debug";
+            return "";
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement("div");
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function startLogRefresh() {
+            if (logRefreshInterval) return;
+            logRefreshInterval = setInterval(loadLogs, 2000);
+        }
+
+        function stopLogRefresh() {
+            if (logRefreshInterval) {
+                clearInterval(logRefreshInterval);
+                logRefreshInterval = null;
+            }
+        }
+    </script>
+</body>
+</html>
